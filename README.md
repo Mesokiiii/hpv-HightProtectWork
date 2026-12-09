@@ -105,3 +105,14 @@ Configure the following optional repository secrets to enable automated signing 
 | `WINDOWS_CERT_PFX_B64` | Base64-encoded CA Authenticode `.pfx` certificate (enables `signtool.exe` signing of staged EXEs and the final `hpw-setup-win64.exe` installer) |
 | `WINDOWS_CERT_PASSWORD` | Password for `WINDOWS_CERT_PFX_B64` |
 | `HPW_RELEASE_KEY_JSON` | Hybrid `Ed25519 + WOTS+/Merkle` release signing key JSON (enables automatic `manifest.nhpwsig` generation and upload) |
+
+## Contributing
+
+Contributions are very welcome — especially from **cryptographers, security auditors, and low-level systems engineers**.
+
+Areas where help is particularly valuable:
+- **Cryptography & Security Audits:** independent review of the pure-Rust `ML-KEM-1024`, `X25519`, `Ed25519`, `WOTS+/Merkle`, `Dual-AEAD`, and `HPW-Crypt v1` implementations, constant-time analysis, side-channel resistance, and fuzzing.
+- **Networking & Transport:** low-latency TUN/relay optimizations, DPI-resistant transports, Linux `nftables`/routing, and protocol interoperability.
+- **Cross-Platform & UI:** Linux/macOS packaging, accessibility, and localization.
+
+Feel free to open an [Issue](https://github.com/Mesokiiii/hpv-HightProtectWork/issues) or submit a Pull Request. Keep the root core crate strictly zero-dependency (`[dependencies]` empty) and modular (`<= 150` lines per `.rs` file).

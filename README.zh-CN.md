@@ -105,3 +105,14 @@ new_hpw release sign \
 | `WINDOWS_CERT_PFX_B64` | Base64 编码的 CA Authenticode `.pfx` 证书（自动使用 `signtool.exe` 为二进制文件及 `hpw-setup-win64.exe` 签名） |
 | `WINDOWS_CERT_PASSWORD` | `WINDOWS_CERT_PFX_B64` 的证书密码 |
 | `HPW_RELEASE_KEY_JSON` | `Ed25519 + WOTS+/Merkle` 混合发布签名密钥 JSON（自动生成并上传 `manifest.nhpwsig`） |
+
+## 参与贡献
+
+诚挚欢迎开发者加入共建——尤其期待**密码学研究者、安全审计专家与底层 Rust 系统工程师**的参与。
+
+特别欢迎以下方向的贡献：
+- **密码学与安全审计：** 独立审计纯 Rust 实现的 `ML-KEM-1024`、`X25519`、`Ed25519`、`WOTS+/Merkle`、`Dual-AEAD` 与 `HPW-Crypt v1`，包括恒定时间验证、侧信道防护与模糊测试（Fuzzing）。
+- **网络与传输层：** 低延迟 TUN 与中继优化、抗 DPI 传输协议、Linux `nftables`/分流路由以及协议互通。
+- **跨平台与界面：** Linux/macOS 打包适配、界面体验优化与多语言本地化。
+
+欢迎提交 [Issue](https://github.com/Mesokiiii/hpv-HightProtectWork/issues) 或 Pull Request。请保持核心引擎的架构约定：根目录 `Cargo.toml` 零外部依赖，且单个 `.rs` 文件不超过 `150` 行。
