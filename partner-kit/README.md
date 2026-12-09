@@ -1,3 +1,9 @@
+<p align="center">
+  <b>English</b> |
+  <a href="README.ru.md">Русский</a> |
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 # `new_hpw` Partner Integration Kit
 
 Integrate your VPN service (Remnawave, Marzban, PasarGuard, 3x-ui, or custom billing/Telegram bot) with `new_hpw` in **10 minutes** — with cryptographic authenticity (Ed25519), encrypted compact deep-links (`newhpw://crypt1/`), signed themes & split-routing bundles, and optional co-branded portable Windows ZIP builds.

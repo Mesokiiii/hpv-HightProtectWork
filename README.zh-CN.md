@@ -29,7 +29,7 @@
 - **无感 A/B 切换与持久化 Wintun TUN 网关：** 后台守护进程（`hpwd`）实现原子级 A/B 出站无缝切换，切换节点时不中断 `wintun.dll` 虚拟网卡与路由表、不泄露真实 IP，并支持异常后网络自愈（`new_hpw net-heal`）。
 - **协议支持：** 支持 VLESS（TCP / XHTTP / gRPC / WS / Reality）、VMess、Trojan、Shadowsocks 与 Hysteria2，同时内置原生抗量子混合隧道模式（`X25519 + ML-KEM-1024 + Dual-AEAD`）。
 - **抗量子混合签名自动更新：** 发布清单采用 `Ed25519 + WOTS+/Merkle` 双重签名，绑定编译期内置信任锚，使用 `SHA3-512 + BLAKE3` 双哈希校验并执行严格的 SemVer 防降级策略。Windows 端通过自包含 SFX 安装器执行升级，即使未来发生大规模架构重构，旧版本仍可平滑升级并完整保留用户配置。
-- **VPN 服务商生态（[`partner-kit/`](partner-kit/README.md)）：** 支持加密签名的 `HPW-Crypt v1` 导入链接（`newhpw://crypt1/`）、沙箱隔离的 `.hpwtheme` CSS/SVG 主题包、签名分流规则包 `.hpwroute` 以及按服务商隔离、不可关联的设备指纹认证（HWID）。
+- **服务商集成生态（[`partner-kit/`](partner-kit/README.zh-CN.md)）：** 支持加密签名的 `HPW-Crypt v1` 导入链接（`newhpw://crypt1/`）、沙箱隔离的 `.hpwtheme` CSS/SVG 主题包、签名分流规则包 `.hpwroute` 以及按服务商隔离、不可关联的设备指纹认证（HWID）。
 
 ## 从源码构建
 
