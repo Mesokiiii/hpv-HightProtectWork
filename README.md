@@ -1,3 +1,9 @@
+<p align="center">
+  <b>English</b> |
+  <a href="README.ru.md">Русский</a> |
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 # HPW (`new_hpw`)
 
 Zero-dependency Rust VPN/proxy core engine with an isolated Tauri v2 desktop frontend, seamless A/B proxy switching, persistent Wintun TUN gateway, and post-quantum hybrid-signed auto-updates.
