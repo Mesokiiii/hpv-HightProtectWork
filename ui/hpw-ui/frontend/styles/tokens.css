@@ -1,0 +1,181 @@
+@layer reset, base, components, theme, security;
+
+@layer base {
+  :root,
+  html[data-accent="goldapple"] {
+    --bg-default: #FFFFFF;
+    --surface-default: #FFFFFF;
+    --sidebar-bg-default: #FFFFFF;
+    --active-card-bg-default: #FFFFFF;
+    --switch-active-bg-default: #FFFFFF;
+    --surface-low-default: #F7F8FA;
+    --surface-container-default: #E9EFFD;
+    --surface-high-default: #D1D5DC;
+    --surface-hover-default: #EFF2F7;
+
+    --on-surface-default: #000000;
+    --on-surface-variant-default: #4D4D4D;
+    --on-surface-muted-default: #666666;
+    --on-surface-subtle-default: #B1BAC4;
+
+    --overlay-default: rgba(37, 99, 235, 0.10);
+    --overlay-strong: rgba(255, 255, 255, 0.10);
+    --outline-default: rgba(0, 0, 0, 0.15);
+    --outline-variant-default: #E5E7EB;
+    --hairline-default: rgba(0, 0, 0, 0.08);
+    --hairline-inset-default: rgba(0, 0, 0, 0.10);
+    --hover-default: rgba(15, 23, 42, 0.045);
+    --dark-hover-default: #222222;
+
+    --ok-default: #4E8A6B;
+    --warn-default: #D97706;
+    --danger-default: #DC2626;
+    --safe-bg-default: #EEF2F7;
+    --safe-ink-default: #23406F;
+
+    --cta-default: #DCFF00;
+    --cta-hover-default: #CFF200;
+    --cta-ink-default: #000000;
+    --primary-default: #000000;
+
+    --bg: var(--hpw-bg, var(--bg-default));
+    --surface: var(--hpw-surface, var(--surface-default));
+    --sidebar-bg: var(--hpw-surface, var(--sidebar-bg-default));
+    --active-card-bg: var(--hpw-surface, var(--active-card-bg-default));
+    --switch-active-bg: var(--hpw-surface-hover, var(--switch-active-bg-default));
+    --surface-container-low: var(--hpw-surface-2, var(--surface-low-default));
+    --surface-container: var(--hpw-accent-soft, var(--surface-container-default));
+    --surface-container-high: var(--hpw-surface-hover, var(--surface-high-default));
+    --surface-hover: var(--hpw-surface-hover, var(--surface-hover-default));
+
+    --on-surface: var(--hpw-text, var(--on-surface-default));
+    --on-surface-variant: var(--hpw-text-muted, var(--on-surface-variant-default));
+    --on-surface-muted: var(--hpw-text-muted, var(--on-surface-muted-default));
+    --on-surface-subtle: var(--on-surface-subtle-default);
+
+    --overlay: var(--hpw-accent-soft, var(--overlay-default));
+    --outline: var(--hpw-border-strong, var(--outline-default));
+    --outline-variant: var(--hpw-border, var(--outline-variant-default));
+    --hairline: var(--hpw-border, var(--hairline-default));
+    --hairline-inset: var(--hpw-border, var(--hairline-inset-default));
+    --hover: var(--hover-default);
+    --dark-hover: var(--dark-hover-default);
+
+    --cta: var(--hpw-accent, var(--cta-default));
+    --cta-hover: var(--hpw-accent-2, var(--cta-hover-default));
+    --cta-ink: var(--hpw-btn-text, var(--cta-ink-default));
+    --primary: var(--hpw-accent, var(--primary-default));
+    --on-primary: #FFFFFF;
+    --secondary: #5182EF;
+    --tertiary: #60A5FA;
+
+    --ok: var(--hpw-success, var(--ok-default));
+    --warn: var(--hpw-warn, var(--warn-default));
+    --danger: var(--hpw-danger, var(--danger-default));
+    --safe-bg: var(--hpw-success-soft, var(--safe-bg-default));
+    --safe-ink: var(--hpw-success, var(--safe-ink-default));
+
+    --radius-sm: 5.4px;
+    --radius-md: 7.2px;
+    --radius-btn-primary: 10.8px;
+    --radius-full: 9999px;
+
+    --sp-xs: 3.6px;
+    --sp-sm: 7.2px;
+    --sp-md: 10.8px;
+    --sp-lg: 18px;
+    --sp-xl: 36px;
+
+    --win-bar-h: 34px;
+
+    --font: var(--hpw-font-sans, "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif);
+    --font-mono: var(--hpw-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+
+    --ease: cubic-bezier(0.4, 0, 0.2, 1);
+    --t-fast: 0.15s;
+    --t-mid: 0.2s;
+    --t-slow: 0.3s;
+  }
+
+  html[data-accent="lavender"] {
+    --cta-default: #BBA9F4;
+    --cta-hover-default: #AE9AF0;
+    --cta-ink-default: #1E1838;
+    --primary-default: #6A56C6;
+  }
+
+  html[data-accent="sky"] {
+    --cta-default: #A3CDF7;
+    --cta-hover-default: #92C2F4;
+    --cta-ink-default: #0E2236;
+    --primary-default: #2F6DB0;
+  }
+
+  html[data-accent="lime"] {
+    --cta-default: #D2EE62;
+    --cta-hover-default: #C7E64C;
+    --cta-ink-default: #1A2008;
+    --primary-default: #5A7612;
+  }
+
+  html[data-accent="coral"] {
+    --cta-default: #FFBCA9;
+    --cta-hover-default: #FFAA93;
+    --cta-ink-default: #3A140B;
+    --primary-default: #B94E36;
+  }
+
+  html[data-accent="graphite"] {
+    --cta-default: #1F2128;
+    --cta-hover-default: #2D3039;
+    --cta-ink-default: #FFFFFF;
+    --primary-default: #1F2128;
+  }
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-default: #0F1115;
+    --surface-default: #0F1115;
+    --sidebar-bg-default: #15181E;
+    --active-card-bg-default: #1C2029;
+    --switch-active-bg-default: #262A33;
+    --surface-low-default: #171A21;
+    --surface-container-default: #1B2742;
+    --surface-high-default: #2C313B;
+    --surface-hover-default: #1E222B;
+
+    --on-surface-default: #E8EAED;
+    --on-surface-variant-default: #B4BAC4;
+    --on-surface-muted-default: #8B93A1;
+    --on-surface-subtle-default: #5D6573;
+
+    --overlay-default: rgba(59, 130, 246, 0.20);
+    --outline-default: rgba(255, 255, 255, 0.16);
+    --outline-variant-default: #232731;
+    --hairline-default: rgba(255, 255, 255, 0.08);
+    --hairline-inset-default: rgba(255, 255, 255, 0.10);
+    --hover-default: rgba(255, 255, 255, 0.05);
+    --dark-hover-default: #D5D9E0;
+
+    --ok-default: #5E9C7C;
+    --warn-default: #F59E0B;
+    --safe-bg-default: #161C27;
+    --safe-ink-default: #9DB6E3;
+
+    --primary-default: var(--cta-default);
+  }
+
+  html[data-theme="dark"][data-accent="goldapple"] {
+    --cta-default: #DCFF00;
+    --cta-hover-default: #E6FF4D;
+    --cta-ink-default: #000000;
+    --primary-default: #DCFF00;
+  }
+
+  html[data-theme="dark"][data-accent="graphite"] {
+    --cta-default: #E6E8EC;
+    --cta-hover-default: #D4D7DD;
+    --cta-ink-default: #0F1115;
+    --primary-default: #E6E8EC;
+  }
+}

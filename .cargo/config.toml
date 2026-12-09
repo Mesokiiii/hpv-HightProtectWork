@@ -1,0 +1,9 @@
+# Cross-compilation configuration for 100% static Linux ELF builds via bundled rust-lld + musl CRT.
+
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = [
+    "-C", "linker-flavor=ld.lld",
+    "-C", "link-self-contained=yes",
+    "-C", "target-feature=+crt-static",
+]

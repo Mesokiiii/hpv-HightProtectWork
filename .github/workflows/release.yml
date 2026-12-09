@@ -1,0 +1,372 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  XRAY_VERSION: v26.11.9
+  WINTUN_VERSION: 0.14.1
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    env:
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX_B64 != '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+            ui/hpw-ui/src-tauri/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'ui/hpw-ui/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run core library tests
+        shell: pwsh
+        run: cargo test --lib
+
+      - name: Build core release binaries
+        shell: pwsh
+        run: cargo build --release --bins
+
+      - name: Build Tauri v2 desktop UI (hpw-ui.exe)
+        shell: pwsh
+        run: cargo build --release --manifest-path ui/hpw-ui/src-tauri/Cargo.toml
+
+      - name: Download and stage Xray-core, Wintun, and HPW binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $stageDir = Join-Path $PWD 'stage_dist'
+          $dlDir = Join-Path $env:RUNNER_TEMP 'hpw_deps'
+          New-Item -ItemType Directory -Force -Path $stageDir, $dlDir | Out-Null
+
+          $xrayZip = Join-Path $dlDir 'Xray-windows-64.zip'
+          $xrayUrl = "https://github.com/XTLS/Xray-core/releases/download/$env:XRAY_VERSION/Xray-windows-64.zip"
+          Invoke-WebRequest -Uri $xrayUrl -OutFile $xrayZip
+          $xrayExtract = Join-Path $dlDir 'xray'
+          Expand-Archive -Path $xrayZip -DestinationPath $xrayExtract -Force
+
+          foreach ($f in @('xray.exe', 'geoip.dat', 'geosite.dat')) {
+            $src = Join-Path $xrayExtract $f
+            if (-not (Test-Path $src)) {
+              throw "Expected Xray-core asset missing: $f"
+            }
+            Copy-Item -Path $src -Destination (Join-Path $stageDir $f) -Force
+          }
+
+          $wintunZip = Join-Path $dlDir "wintun-$env:WINTUN_VERSION.zip"
+          $wintunUrl = "https://www.wintun.net/builds/wintun-$env:WINTUN_VERSION.zip"
+          Invoke-WebRequest -Uri $wintunUrl -OutFile $wintunZip
+          $wintunExtract = Join-Path $dlDir 'wintun'
+          Expand-Archive -Path $wintunZip -DestinationPath $wintunExtract -Force
+
+          $wintunDll = Join-Path $wintunExtract 'wintun\bin\amd64\wintun.dll'
+          if (-not (Test-Path $wintunDll)) {
+            throw "Expected Wintun binary missing: $wintunDll"
+          }
+          Copy-Item -Path $wintunDll -Destination (Join-Path $stageDir 'wintun.dll') -Force
+
+          $wintunLicense = Join-Path $wintunExtract 'wintun\LICENSE.txt'
+          if (Test-Path $wintunLicense) {
+            Copy-Item -Path $wintunLicense -Destination (Join-Path $stageDir 'LICENSE-Wintun') -Force
+          }
+
+          $binaries = @(
+            'ui\hpw-ui\src-tauri\target\release\hpw-ui.exe',
+            'target\release\hpwd.exe',
+            'target\release\hpw-tray.exe',
+            'target\release\new_hpw.exe'
+          )
+          foreach ($bin in $binaries) {
+            if (-not (Test-Path $bin)) {
+              throw "Expected built binary missing: $bin"
+            }
+            Copy-Item -Path $bin -Destination $stageDir -Force
+          }
+
+          Get-ChildItem -Path $stageDir | Format-Table Name, Length -AutoSize
+
+      - name: Authenticode sign staged HPW binaries (optional)
+        if: env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw 'signtool.exe not found in Windows 10 SDK'
+          }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'hpw-codesign-stage.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            foreach ($exe in @('hpw-ui.exe', 'hpwd.exe', 'hpw-tray.exe', 'new_hpw.exe')) {
+              $target = Join-Path 'stage_dist' $exe
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $target
+              if ($LASTEXITCODE -ne 0) {
+                throw "signtool failed for $target (exit code $LASTEXITCODE)"
+              }
+            }
+          } finally {
+            Remove-Item -Path $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Pack Windows SFX installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          New-Item -ItemType Directory -Force -Path 'release_out' | Out-Null
+          & .\target\release\new_hpw.exe release pack-sfx `
+            --stub .\target\release\hpw-setup-stub.exe `
+            --dir stage_dist `
+            --out release_out\hpw-setup-win64.exe `
+            --zip-out release_out\hpw-win64-portable.zip
+          if ($LASTEXITCODE -ne 0) {
+            throw "new_hpw release pack-sfx failed (exit code $LASTEXITCODE)"
+          }
+
+          & .\release_out\hpw-setup-win64.exe --verify-only
+          if ($LASTEXITCODE -ne 0) {
+            throw "SFX self-verification failed (exit code $LASTEXITCODE)"
+          }
+
+      - name: Authenticode sign Windows SFX installer (optional)
+        if: env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw 'signtool.exe not found in Windows 10 SDK'
+          }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'hpw-codesign-sfx.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 release_out\hpw-setup-win64.exe
+            if ($LASTEXITCODE -ne 0) {
+              throw "signtool failed for hpw-setup-win64.exe (exit code $LASTEXITCODE)"
+            }
+          } finally {
+            Remove-Item -Path $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
+          & .\release_out\hpw-setup-win64.exe --verify-only
+          if ($LASTEXITCODE -ne 0) {
+            throw "Post-signing SFX --verify-only failed (exit code $LASTEXITCODE)"
+          }
+
+      - name: Generate Windows SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $lines = foreach ($name in @('hpw-setup-win64.exe', 'hpw-win64-portable.zip')) {
+            $path = Join-Path 'release_out' $name
+            $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $content = ($lines -join "`n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $PWD 'release_out\SHA256SUMS-windows.txt'), $content, [Text.UTF8Encoding]::new($false))
+          Get-Content release_out\SHA256SUMS-windows.txt
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          if-no-files-found: error
+          path: |
+            release_out/hpw-setup-win64.exe
+            release_out/hpw-win64-portable.zip
+            release_out/SHA256SUMS-windows.txt
+
+  build-linux:
+    name: Build Linux x86_64 (musl)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Rust stable toolchain (x86_64-unknown-linux-musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-musl-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-musl-cargo-
+
+      - name: Run core library tests
+        run: cargo test --lib
+
+      - name: Build static musl binaries (new_hpw, hpwd)
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin new_hpw --bin hpwd
+
+      - name: Package Linux tarball and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p stage_linux release_out
+          cp target/x86_64-unknown-linux-musl/release/new_hpw stage_linux/new_hpw
+          cp target/x86_64-unknown-linux-musl/release/hpwd stage_linux/hpwd
+          chmod 0755 stage_linux/new_hpw stage_linux/hpwd
+          tar -C stage_linux -czf release_out/hpw-linux-x86_64.tar.gz new_hpw hpwd
+          (cd release_out && sha256sum hpw-linux-x86_64.tar.gz > SHA256SUMS-linux.txt)
+          cat release_out/SHA256SUMS-linux.txt
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          if-no-files-found: error
+          path: |
+            release_out/hpw-linux-x86_64.tar.gz
+            release_out/SHA256SUMS-linux.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-linux]
+    permissions:
+      contents: write
+    env:
+      HAS_PQ_RELEASE_KEY: ${{ secrets.HPW_RELEASE_KEY_JSON != '' }}
+
+    steps:
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="${{ github.ref_name }}"
+          fi
+          RAW="${RAW#refs/tags/}"
+          if [[ "$RAW" != v* ]]; then
+            TAG="v${RAW}"
+          else
+            TAG="$RAW"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release_assets
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release
+          path: release_assets
+
+      - name: Combine SHA256SUMS and verify required assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat release_assets/SHA256SUMS-windows.txt release_assets/SHA256SUMS-linux.txt > release_assets/SHA256SUMS.txt
+          rm -f release_assets/SHA256SUMS-windows.txt release_assets/SHA256SUMS-linux.txt
+
+          for f in hpw-setup-win64.exe hpw-win64-portable.zip hpw-linux-x86_64.tar.gz SHA256SUMS.txt; do
+            test -s "release_assets/$f"
+          done
+          (cd release_assets && sha256sum -c SHA256SUMS.txt)
+
+      - name: Sign Post-Quantum release manifest (optional)
+        if: env.HAS_PQ_RELEASE_KEY == 'true'
+        shell: bash
+        env:
+          HPW_RELEASE_KEY_JSON: ${{ secrets.HPW_RELEASE_KEY_JSON }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP}/hpw-pq-sign.XXXXXX")"
+          KEY_FILE="${WORK_DIR}/release_key.json"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          tar -xzf release_assets/hpw-linux-x86_64.tar.gz -C "${WORK_DIR}" new_hpw
+          umask 077
+          printf '%s' "${HPW_RELEASE_KEY_JSON}" > "${KEY_FILE}"
+
+          "${WORK_DIR}/new_hpw" release sign \
+            --key "${KEY_FILE}" \
+            --version "${RELEASE_VERSION}" \
+            --channel stable \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
+            --asset release_assets/hpw-setup-win64.exe \
+            --asset release_assets/hpw-win64-portable.zip \
+            --asset release_assets/hpw-linux-x86_64.tar.gz \
+            --out release_assets/manifest.nhpwsig
+
+          test -s release_assets/manifest.nhpwsig
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: HPW ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            release_assets/hpw-setup-win64.exe
+            release_assets/hpw-win64-portable.zip
+            release_assets/hpw-linux-x86_64.tar.gz
+            release_assets/SHA256SUMS.txt
+            release_assets/manifest.nhpwsig

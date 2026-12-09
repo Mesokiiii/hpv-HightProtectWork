@@ -1,0 +1,34 @@
+# Remnawave / PasarGuard Subscription Custom Response Headers for new_hpw
+# Paste these headers into your Remnawave Subscription Settings -> Custom Headers.
+# Replace <...> placeholders with outputs from `new_hpw partner keygen|pack-theme|pack-routing`.
+
+# 1. Provider cryptographic identity (from `new_hpw partner keygen`)
+X-HPW-Provider-PubKey: ed25519:<PROVIDER_ED25519_PK_B64URL>
+ProviderId: acme-vpn
+
+# 2. Partner Policy Bitmask (provider-writable bits 0..=31)
+# Example 0xC4020510 = HIDE_SUB_URL | UPDATE_ALWAYS | MIRROR_FAILOVER |
+#                      HWID_HASHED_SCOPED | PREFER_PQ_TUNNEL |
+#                      APPLY_SIGNED_ROUTING | APPLY_SIGNED_THEME
+X-HPW-Policy: 0xC4020510
+
+# 3. Failover subscription mirrors (up to 4 public HTTPS URLs, comma-separated)
+X-HPW-Mirrors: https://m1.acme-vpn.example/sub/{{sub_uuid}},https://m2.acme-vpn.example/sub/{{sub_uuid}}
+
+# 4. Signed Theme Bundle (from `new_hpw partner pack-theme`)
+Profile-Theme-Url: https://cdn.acme-vpn.example/themes/acme-dark.hpwtheme
+X-HPW-Theme-Hash: blake3:<64_HEX_THEME_BLAKE3>
+
+# 5. Signed Split-Routing Bundle (from `new_hpw partner pack-routing`)
+Routing-Url: https://cdn.acme-vpn.example/routes/acme-routes.hpwroute
+X-HPW-Routing-Hash: blake3:<64_HEX_ROUTING_BLAKE3>
+
+# 6. Signed Provider Manifest & Support / Renewal / HWID UX
+X-HPW-Manifest-Url: https://acme-vpn.example/.well-known/hpw-provider.json
+X-HPW-Hwid-Reset-Url: https://t.me/AcmeVpnSupportBot?start=reset_hwid
+X-HPW-Hwid-Used: {{hwid_active_count}}
+X-HPW-Hwid-Limit: {{hwid_device_limit}}
+Support-Url: https://t.me/AcmeVpnSupportBot
+Renew-Url: https://billing.acme-vpn.example/renew
+Profile-Title: base64:QWNtZSBQUSBWUE4=
+Profile-Update-Interval: 12

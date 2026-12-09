@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Connect with new_hpw</title>
+  <style>
+    :root{--bg:#0b1020;--card:#131a2e;--line:#263252;--fg:#eef2ff;--muted:#9aa7c7;--acc:#4f8cff;--warn:#f59e0b;--ok:#22c55e}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#182447,var(--bg) 60%);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+    .card{width:100%;max-width:460px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+    h1{margin:0 0 6px;font-size:21px}
+    .sub{margin:0 0 18px;color:var(--muted);font-size:14px}
+    .badge{display:inline-block;padding:3px 10px;border-radius:999px;background:#1c294a;color:#9cc2ff;font-size:12px;margin-bottom:14px}
+    .notice{display:none;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);color:#fde68a;border-radius:10px;padding:12px;margin-bottom:14px;font-size:13px}
+    .btn{display:block;width:100%;text-align:center;padding:12px 16px;border-radius:10px;border:0;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;margin-bottom:10px}
+    .btn-primary{background:var(--acc);color:#fff}
+    .btn-secondary{background:#1b2542;color:var(--fg);border:1px solid var(--line)}
+    .btn-ghost{background:transparent;color:var(--muted);border:1px dashed var(--line);font-size:13px}
+    .meta{margin-top:12px;font-size:12px;color:var(--muted);word-break:break-all}
+    .ok{color:var(--ok)}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge" id="osBadge">Detecting platform…</div>
+    <h1 id="brandTitle">Import VPN Profile</h1>
+    <p class="sub">One-click Post-Quantum setup for <strong>new_hpw</strong>.</p>
+    <div class="notice" id="tgNotice">
+      <strong>Telegram In-App Browser detected:</strong> Telegram may block custom app links.
+      Tap the <strong>⋮ / Safari / Chrome</strong> menu and choose <em>Open in Browser</em>, or copy the link below and paste it inside <code>new_hpw</code>.
+    </div>
+    <a class="btn btn-primary" id="openBtn" href="#">Open in new_hpw</a>
+    <a class="btn btn-secondary" id="dlBtn" href="#download" rel="noopener">Download new_hpw</a>
+    <button class="btn btn-ghost" id="copyBtn" type="button">Copy import URI</button>
+    <div class="meta" id="status"></div>
+  </main>
+  <script>
+    (function () {
+      // Partner configuration: customize download URLs and display title before deploying.
+      var CFG = {
+        brand: "YourVPN + new_hpw",
+        downloads: {
+          windows: "https://example.com/downloads/YourVPN-new_hpw-win64.zip",
+          linux:   "https://example.com/downloads/new_hpw-linux-x86_64.tar.gz",
+          macos:   "https://example.com/downloads/new_hpw-macos.dmg",
+          fallback:"https://example.com/downloads/"
+        }
+      };
+
+      var ua = navigator.userAgent || "";
+      var isTG = /Telegram/i.test(ua) || !!(window.TelegramWebviewProxy || window.Telegram && window.Telegram.WebApp);
+      var os = /Windows/i.test(ua) ? "windows" : /Macintosh|Mac OS/i.test(ua) ? "macos" : /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Linux/i.test(ua) ? "linux" : "unknown";
+
+      document.getElementById("brandTitle").textContent = CFG.brand;
+      document.getElementById("osBadge").textContent = "Platform: " + os.toUpperCase() + (isTG ? " · Telegram WebView" : "");
+      if (isTG) document.getElementById("tgNotice").style.display = "block";
+
+      var dlBtn = document.getElementById("dlBtn");
+      dlBtn.href = CFG.downloads[os] || CFG.downloads.fallback;
+      dlBtn.textContent = "Download new_hpw for " + (os === "unknown" ? "your device" : os.toUpperCase());
+
+      // Resolve target URI from ?crypt1=..., ?url=..., or #newhpw://...
+      var params = new URLSearchParams(location.search);
+      var uri = "";
+      var rawHash = (location.hash || "").replace(/^#/, "").trim();
+      if (params.get("crypt1")) {
+        var c = params.get("crypt1").trim();
+        uri = c.indexOf("newhpw://crypt1/") === 0 ? c : "newhpw://crypt1/" + c;
+      } else if (params.get("url")) {
+        var rawUrl = params.get("url").trim();
+        if (/^https:\/\//i.test(rawUrl)) {
+          uri = "newhpw://add/" + encodeURIComponent(rawUrl);
+        }
+      } else if (/^newhpw:\/\/(crypt1|add)\//i.test(rawHash)) {
+        uri = rawHash;
+      }
+
+      var openBtn = document.getElementById("openBtn");
+      var copyBtn = document.getElementById("copyBtn");
+      var statusEl = document.getElementById("status");
+
+      if (!uri) {
+        openBtn.style.display = "none";
+        copyBtn.style.display = "none";
+        statusEl.textContent = "Missing ?crypt1=<token> or ?url=<https://...> query parameter.";
+        return;
+      }
+
+      openBtn.href = uri;
+      statusEl.textContent = "Ready: " + (uri.length > 72 ? uri.slice(0, 72) + "…" : uri);
+
+      copyBtn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(uri).then(function () {
+            statusEl.innerHTML = '<span class="ok">Copied import URI to clipboard.</span>';
+          });
+        } else {
+          window.prompt("Copy this new_hpw import URI:", uri);
+        }
+      });
+
+      // Attempt automatic launch on desktop external browsers (skip inside Telegram WebView).
+      if (!isTG && (os === "windows" || os === "linux" || os === "macos")) {
+        setTimeout(function () { window.location.href = uri; }, 350);
+      }
+    })();
+  </script>
+</body>
+</html>

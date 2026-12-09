@@ -1,0 +1,30 @@
+# Build outputs
+target/
+ui/hpw-ui/src-tauri/target/
+dist/
+release_out/
+stage_dist/
+
+# Runtime state & logs
+logs/
+*.log
+*.wal
+*.wal.tmp
+*.bak
+
+# Private keys, certificates & secrets (NEVER commit)
+*.key
+*.pem
+*.pfx
+*.p12
+*.snk
+*release_key*
+release_keys_PRIVATE/
+
+# Dependencies & OS metadata
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Note: Cargo.lock and ui/hpw-ui/src-tauri/Cargo.lock are intentionally tracked
+# so binary builds remain reproducible across CI and developer machines.

@@ -1,0 +1,228 @@
+/* Loaded after custom themes so security dialogs and primary controls cannot be hidden or restyled. */
+
+@layer security {
+  [data-hpw-locked]:not([hidden]):not(.modal-backdrop):not(.hpw-security-modal):not(.hpw-trust-banner) {
+    display: block !important;
+  }
+
+  [data-hpw-locked][hidden],
+  #hwidModal[hidden],
+  #hwidModal:not(.open) {
+    display: none !important;
+  }
+
+  [data-hpw-locked]:not([hidden]):not(.modal-backdrop),
+  .hpw-security-modal:not([hidden]),
+  #hpw-import-confirm:not([hidden]),
+  #hpw-killswitch-confirm:not([hidden]),
+  #hpw-update-verify:not([hidden]),
+  #hpw-trust-banner:not([hidden]),
+  .hpw-trust-banner:not([hidden]) {
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    filter: none !important;
+    clip: auto !important;
+    clip-path: none !important;
+    mask: none !important;
+    transform: none !important;
+    mix-blend-mode: normal !important;
+    isolation: isolate !important;
+    text-indent: 0 !important;
+    letter-spacing: normal !important;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif !important;
+  }
+
+  #sidebarKillSwitch:not([hidden]) {
+    display: inline-block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    filter: none !important;
+    clip: auto !important;
+    clip-path: none !important;
+    mask: none !important;
+    transform: none !important;
+    mix-blend-mode: normal !important;
+  }
+
+  #connectBtn:not([hidden]) {
+    display: inline-flex !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    filter: none !important;
+    clip: auto !important;
+    clip-path: none !important;
+    mask: none !important;
+    mix-blend-mode: normal !important;
+  }
+
+  #hwidModal.open:not([hidden]) {
+    display: flex !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 2147483635 !important;
+    align-items: center !important;
+    justify-content: center !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    filter: none !important;
+    clip: auto !important;
+    clip-path: none !important;
+    mask: none !important;
+    transform: none !important;
+    mix-blend-mode: normal !important;
+    isolation: isolate !important;
+  }
+
+  #hwidModal.open .modal,
+  #hwidModal.open .modal * {
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    filter: none !important;
+    clip: auto !important;
+    clip-path: none !important;
+    mix-blend-mode: normal !important;
+  }
+
+  .hpw-security-modal:not([hidden]),
+  #hpw-import-confirm:not([hidden]),
+  #hpw-killswitch-confirm:not([hidden]) {
+    display: flex !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 2147483640 !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 20px !important;
+    background: rgba(6, 10, 18, 0.86) !important;
+    backdrop-filter: blur(4px) !important;
+  }
+
+  .hpw-security-modal .hpw-modal-card,
+  #hpw-import-confirm .hpw-modal-card,
+  #hpw-killswitch-confirm .hpw-modal-card {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+    width: min(520px, 100%) !important;
+    max-height: 90vh !important;
+    overflow-y: auto !important;
+    padding: 20px 22px !important;
+    border-radius: 14px !important;
+    background: #101726 !important;
+    color: #f8fafc !important;
+    border: 2px solid #f59e0b !important;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72) !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
+  .hpw-security-modal .hpw-modal-title,
+  #hpw-import-confirm .hpw-modal-title,
+  #hpw-killswitch-confirm .hpw-modal-title {
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    color: #fef3c7 !important;
+    line-height: 1.35 !important;
+  }
+
+  .hpw-security-modal .hpw-modal-body,
+  #hpw-import-confirm .hpw-modal-body,
+  #hpw-killswitch-confirm .hpw-modal-body {
+    font-size: 13px !important;
+    color: #e2e8f0 !important;
+    line-height: 1.5 !important;
+  }
+
+  .hpw-security-modal .hpw-modal-kv,
+  #hpw-import-confirm .hpw-modal-kv {
+    display: grid !important;
+    grid-template-columns: 108px minmax(0, 1fr) !important;
+    gap: 6px 10px !important;
+    padding: 10px 12px !important;
+    border-radius: 8px !important;
+    background: #0a0f1a !important;
+    border: 1px solid #334155 !important;
+    font-size: 12px !important;
+    color: #f1f5f9 !important;
+  }
+
+  .hpw-security-modal .hpw-modal-k {
+    color: #94a3b8 !important;
+    font-weight: 600 !important;
+  }
+
+  .hpw-security-modal .hpw-modal-v {
+    color: #f8fafc !important;
+    font-family: "Cascadia Code", "Consolas", monospace !important;
+    word-break: break-all !important;
+  }
+
+  .hpw-security-modal .hpw-modal-actions {
+    display: flex !important;
+    justify-content: flex-end !important;
+    gap: 10px !important;
+    margin-top: 6px !important;
+  }
+
+  .hpw-security-modal .hpw-lock-btn-cancel {
+    padding: 8px 14px !important;
+    border-radius: 8px !important;
+    background: #1e293b !important;
+    color: #f8fafc !important;
+    border: 1px solid #64748b !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  .hpw-security-modal .hpw-lock-btn-confirm {
+    padding: 8px 16px !important;
+    border-radius: 8px !important;
+    background: #f59e0b !important;
+    color: #090d16 !important;
+    border: 1px solid #fbbf24 !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  #hpw-update-verify:not([hidden]) {
+    display: block !important;
+    position: relative !important;
+    z-index: 20 !important;
+    background: #101726 !important;
+    color: #f8fafc !important;
+    border: 1.5px solid #38bdf8 !important;
+    padding: 18px !important;
+    border-radius: 14px !important;
+  }
+
+  #hpw-update-verify * {
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  #hpw-trust-banner:not([hidden]),
+  .hpw-trust-banner:not([hidden]) {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    padding: 10px 13px !important;
+    border-radius: 8px !important;
+    background: #0b1322 !important;
+    border: 1px solid #38bdf8 !important;
+    color: #e0f2fe !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+  }
+}

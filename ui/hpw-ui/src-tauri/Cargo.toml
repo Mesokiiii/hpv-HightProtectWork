@@ -1,0 +1,38 @@
+# Completely isolated Tauri v2 desktop UI package.
+# The empty `[workspace]` table guarantees Cargo NEVER merges this crate
+# with the zero-dependency root `new_hpw` crate at `../../..`.
+[workspace]
+
+[package]
+name = "hpw-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Hardened ephemeral Tauri v2 frontend host for new_hpw"
+
+[lib]
+name = "hpw_ui_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "hpw-ui"
+path = "src/main.rs"
+
+[dependencies]
+new_hpw = { path = "../../.." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = false
+codegen-units = 16
+panic = "abort"
+strip = true

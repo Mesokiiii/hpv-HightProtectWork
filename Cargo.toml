@@ -1,0 +1,27 @@
+[package]
+name = "new_hpw"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency low-level post-quantum hardened VPN/proxy engine in pure Rust"
+
+[dependencies]
+# Strictly zero external crates: 100% pure Rust std + raw OS FFI.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = false
+
+[profile.dev]
+opt-level = 1
+
+[[bin]]
+name = "hpw-tray"
+path = "src/bin/hpw_tray/main.rs"
+
+[[bin]]
+name = "hpw-setup-stub"
+path = "src/bin/hpw_setup/main.rs"

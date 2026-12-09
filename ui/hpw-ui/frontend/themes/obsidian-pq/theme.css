@@ -1,0 +1,34 @@
+:root {
+  --hpw-bg: #060b0a;
+  --hpw-surface: #0b1412;
+  --hpw-surface-2: #101e1b;
+  --hpw-surface-hover: #152824;
+  --hpw-border: rgba(16, 185, 129, 0.22);
+  --hpw-border-strong: rgba(52, 211, 153, 0.42);
+  --hpw-text: #ecfdf5;
+  --hpw-text-muted: #6ee7b7;
+  --hpw-accent: #10b981;
+  --hpw-accent-2: #06b6d4;
+  --hpw-accent-soft: rgba(16, 185, 129, 0.16);
+  --hpw-success: #34d399;
+  --hpw-success-soft: rgba(52, 211, 153, 0.18);
+  --hpw-warn: #fbbf24;
+  --hpw-warn-soft: rgba(251, 191, 36, 0.16);
+  --hpw-danger: #fb7185;
+  --hpw-danger-soft: rgba(251, 113, 133, 0.16);
+  --hpw-radius-sm: 6px;
+  --hpw-radius-md: 12px;
+  --hpw-radius-lg: 18px;
+  --hpw-btn-radius: 12px;
+  --hpw-btn-bg: linear-gradient(135deg, #059669, #0891b2);
+  --hpw-btn-bg-hover: linear-gradient(135deg, #10b981, #06b6d4);
+  --hpw-btn-text: #04130f;
+  --hpw-connect-bg: radial-gradient(circle at 35% 30%, #10b981, #065f46);
+  --hpw-connect-bg-active: radial-gradient(circle at 35% 30%, #34d399, #047857);
+  --hpw-connect-glow: 0 0 28px rgba(16, 185, 129, 0.35);
+  --hpw-connect-glow-active: 0 0 42px rgba(52, 211, 153, 0.58);
+  --hpw-brand-logo: url("hpw-theme://obsidian-pq/shield.svg");
+  --hpw-hero-bg: radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.16), transparent 68%);
+  --hpw-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --hpw-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
