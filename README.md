@@ -6,7 +6,10 @@
 
 # HPW (`new_hpw`)
 
-Zero-dependency Rust VPN/proxy core engine with an isolated Tauri v2 desktop frontend, seamless A/B proxy switching, persistent Wintun TUN gateway, and post-quantum hybrid-signed auto-updates.
+Zero-dependency Rust **client shell (wrapper)** for proxy/tunnel cores with an isolated Tauri v2 desktop frontend, seamless A/B outbound switching, persistent Wintun TUN gateway, and post-quantum hybrid-signed auto-updates.
+
+> [!IMPORTANT]
+> **HPW is not a VPN service.** It is a client shell only — it does not provide, sell, or bundle any servers, subscriptions, or network access. The application works exclusively with configurations supplied by the user or third-party infrastructure.
 
 ## Download
 
