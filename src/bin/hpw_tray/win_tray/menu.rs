@@ -32,11 +32,11 @@ pub(super) fn refresh_status(state: &mut TrayState) -> bool {
             if let IpcResponse::Status { connected, kill_switch_lockdown, .. } = &resp {
                 state.connected = *connected || *kill_switch_lockdown;
             }
-            state.tray.set_tooltip(&format!("new_hpw — {}", format_status_summary(&resp)));
+            state.tray.set_tooltip(&format!("HPW — {}", format_status_summary(&resp)));
         }
         Err(_) => {
             state.connected = false;
-            state.tray.set_tooltip("new_hpw — Daemon Offline");
+            state.tray.set_tooltip("HPW — Отключено");
         }
     }
     state.connected
@@ -45,7 +45,7 @@ pub(super) fn refresh_status(state: &mut TrayState) -> bool {
 /// Re-adds the notification area icon after `explorer.exe` restarts (`TaskbarCreated`).
 pub(super) fn readd_tray_icon(state: &mut TrayState, hwnd: HWND) {
     state.tray.remove();
-    if let Ok(t) = TrayIcon::add(hwnd, TRAY_ICON_ID, state.icon, "new_hpw — PQ-VPN") {
+    if let Ok(t) = TrayIcon::add(hwnd, TRAY_ICON_ID, state.icon.handle, "HPW — VPN") {
         state.tray = t;
         let _ = refresh_status(state);
     }
@@ -56,14 +56,14 @@ pub(super) fn readd_tray_icon(state: &mut TrayState, hwnd: HWND) {
 pub(super) fn execute_menu_action(state: &mut TrayState, cmd: usize) {
     match cmd {
         MENU_OPEN_UI => match launch_ui_for_config(&state.cfg, None) {
-            Ok(_) => state.tray.set_tooltip("new_hpw — Dashboard Launched"),
+            Ok(_) => state.tray.set_tooltip("HPW — Окно открыто"),
             Err(e) => eprintln!("[hpw-tray] open UI failed: {e}"),
         },
         MENU_TOGGLE => match toggle_connection(&state.cfg) {
             Ok(out) => {
                 state.connected = out.connected;
-                let lbl = if out.connected { "Connected" } else { "Disconnected" };
-                state.tray.set_tooltip(&format!("new_hpw — {lbl}"));
+                let lbl = if out.connected { "Подключено" } else { "Отключено" };
+                state.tray.set_tooltip(&format!("HPW — {lbl}"));
             }
             Err(e) if e.contains("TUN_NEEDS_ADMIN") => {
                 eprintln!("[hpw-tray] toggle needs admin for TUN: {e}");
@@ -102,14 +102,14 @@ pub(super) unsafe fn show_context_menu(hwnd: HWND, connected: bool) -> usize {
     if menu.is_null() {
         return 0;
     }
-    let lbl_open = to_wide_null("Open Dashboard (hpw-ui)");
+    let lbl_open = to_wide_null("Открыть HPW");
     let lbl_toggle = to_wide_null(if connected {
-        "Quick Toggle: Disconnect"
+        "Отключить VPN"
     } else {
-        "Quick Toggle: Connect"
+        "Подключить VPN"
     });
-    let lbl_heal = to_wide_null("Heal Network (Fix Internet)");
-    let lbl_quit = to_wide_null("Quit Tray");
+    let lbl_heal = to_wide_null("Починить сеть (NetHeal)");
+    let lbl_quit = to_wide_null("Убрать из трея");
 
     let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_UI, lbl_open.as_ptr());
     let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, lbl_toggle.as_ptr());

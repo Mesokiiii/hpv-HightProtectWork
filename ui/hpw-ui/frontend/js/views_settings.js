@@ -483,7 +483,7 @@ function buildUpdateItems() {
     el(
       'div',
       { class: 'setting-row' },
-      buildInfo(`Версия ${pq.current_version || '0.2.0'}`, pqVerificationSummary(pq)),
+      buildInfo(`Версия ${pq.current_version || '0.2.1'}`, pqVerificationSummary(pq)),
       el(
         'button',
         { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'checkUpdate' } },

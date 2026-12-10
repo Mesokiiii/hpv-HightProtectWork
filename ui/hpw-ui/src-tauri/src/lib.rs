@@ -16,6 +16,7 @@ pub mod linux_gpu;
 pub mod nav_guard;
 pub mod state;
 pub mod theme_proto;
+pub mod tray_spawn;
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +55,8 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } = event {
+                let state = window.app_handle().state::<AppBackendState>();
+                tray_spawn::ensure_tray_on_close(&state);
                 window.app_handle().exit(0);
             }
         })

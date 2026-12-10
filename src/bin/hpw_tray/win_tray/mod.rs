@@ -3,29 +3,32 @@
 //! Creates a zero-paint, zero-size hidden helper window (`WS_POPUP | WS_EX_TOOLWINDOW`)
 //! with zero GDI brushes/fonts and trims the process working set right before idle wait.
 
+mod icon;
 mod menu;
 
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use new_hpw::app::ui::theme::WM_TRAY_ICON;
 use new_hpw::app::ui::tray::TrayIcon;
 use new_hpw::os::net::resilience::signals::is_shutdown_signaled;
 use new_hpw::os::win32::ffi::kernel32::GetModuleHandleW;
 use new_hpw::os::win32::ffi::types::{
-    to_wide_null, DWORD, HICON, HWND, LPARAM, LPCWSTR, LRESULT, UINT, WPARAM,
+    to_wide_null, DWORD, HWND, LPARAM, LPCWSTR, LRESULT, UINT, WPARAM,
 };
 use new_hpw::os::win32::ffi::user32::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, LoadIconW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW,
-    TranslateMessage, GWLP_USERDATA, IDI_SHIELD, MSG, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
+    GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
+    GWLP_USERDATA, MSG, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    WNDCLASSEXW,
 };
 use new_hpw::os::win32::memory::working_set::trim_working_set;
 
 use crate::args::TrayConfig;
 use crate::spawn_ui::launch_ui_for_config;
 
+use self::icon::{load_tray_icon, tray_already_running, TrayAppIcon};
 use self::menu::{
     execute_menu_action, readd_tray_icon, refresh_status, show_context_menu, MENU_QUIT,
 };
@@ -34,6 +37,8 @@ const WS_POPUP: DWORD = 0x8000_0000;
 const WS_EX_TOOLWINDOW: DWORD = 0x0000_0080;
 const WM_QUERYENDSESSION: UINT = 0x0011;
 const WM_ENDSESSION: UINT = 0x0016;
+const WM_LBUTTONUP: u32 = 0x0202;
+const OPEN_DEBOUNCE: Duration = Duration::from_millis(600);
 pub(super) const TRAY_ICON_ID: u32 = 1;
 
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -43,17 +48,21 @@ extern "system" {
     fn RegisterWindowMessageW(lp_string: LPCWSTR) -> UINT;
 }
 
-pub(super) struct TrayState {
-    pub(super) cfg: TrayConfig,
-    pub(super) tray: TrayIcon,
-    pub(super) connected: bool,
-    pub(super) icon: HICON,
+struct TrayState {
+    cfg: TrayConfig,
+    tray: TrayIcon,
+    connected: bool,
+    icon: TrayAppIcon,
     menu_open: bool,
+    last_open: Option<Instant>,
 }
 
 /// Hosts the persistent Win32 system tray icon and enters the zero-CPU `GetMessageW` loop.
 pub fn run_windows_tray(cfg: TrayConfig) -> Result<(), String> {
     let class_name = to_wide_null("HpwMicroTrayWindowClass");
+    if tray_already_running(&class_name) {
+        return Ok(());
+    }
     let title = to_wide_null("hpw-tray");
     let tb_name = to_wide_null("TaskbarCreated");
 
@@ -61,12 +70,12 @@ pub fn run_windows_tray(cfg: TrayConfig) -> Result<(), String> {
     unsafe {
         WM_TASKBAR_CREATED.store(RegisterWindowMessageW(tb_name.as_ptr()), Ordering::Relaxed);
         let hinst = GetModuleHandleW(ptr::null());
-        let icon = LoadIconW(ptr::null_mut(), IDI_SHIELD);
+        let app_icon = load_tray_icon();
         let mut wc = WNDCLASSEXW::zeroed();
         wc.lpfnWndProc = Some(tray_wnd_proc);
         wc.hInstance = hinst;
-        wc.hIcon = icon;
-        wc.hIconSm = icon;
+        wc.hIcon = app_icon.handle;
+        wc.hIconSm = app_icon.handle;
         wc.lpszClassName = class_name.as_ptr();
         let _ = RegisterClassExW(&wc);
 
@@ -77,11 +86,14 @@ pub fn run_windows_tray(cfg: TrayConfig) -> Result<(), String> {
         if hwnd.is_null() {
             return Err("CreateWindowExW failed for hidden tray window".to_string());
         }
-        let tray = match TrayIcon::add(hwnd, TRAY_ICON_ID, icon, "new_hpw — PQ-VPN") {
+        let tray = match TrayIcon::add(hwnd, TRAY_ICON_ID, app_icon.handle, "HPW — VPN") {
             Ok(t) => t,
             Err(e) => { let _ = DestroyWindow(hwnd); return Err(e); }
         };
-        let state = Box::new(TrayState { cfg, tray, connected: false, icon, menu_open: false });
+        let mut state = Box::new(TrayState {
+            cfg, tray, connected: false, icon: app_icon, menu_open: false, last_open: None,
+        });
+        let _ = refresh_status(&mut state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         let _ = trim_working_set();
 
@@ -128,16 +140,18 @@ unsafe extern "system" fn tray_wnd_proc(
 unsafe fn handle_tray_msg(hwnd: HWND, event: u32) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
     if ptr.is_null() { return 0; }
-    if event == WM_LBUTTONDBLCLK {
-        let cfg = (*ptr).cfg.clone();
-        if let Err(e) = launch_ui_for_config(&cfg, None) { eprintln!("[hpw-tray] open UI failed: {e}"); }
-        let _ = trim_working_set();
+    if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+        if (*ptr).last_open.is_none_or(|t| t.elapsed() >= OPEN_DEBOUNCE) {
+            (*ptr).last_open = Some(Instant::now());
+            let cfg = (*ptr).cfg.clone();
+            if let Err(e) = launch_ui_for_config(&cfg, None) { eprintln!("[hpw-tray] open UI failed: {e}"); }
+            let _ = trim_working_set();
+        }
         return 0;
     }
     if (event != WM_RBUTTONUP && event != WM_CONTEXTMENU) || (*ptr).menu_open { return 0; }
     (*ptr).menu_open = true;
     let connected = refresh_status(&mut *ptr);
-    // Drop `&mut TrayState` borrow before entering Win32 modal `TrackPopupMenu` loop.
     let cmd = show_context_menu(hwnd, connected);
     let ptr_after = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
     if ptr_after.is_null() { return 0; }

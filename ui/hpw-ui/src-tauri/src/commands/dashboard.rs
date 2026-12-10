@@ -19,9 +19,10 @@ pub fn ui_ready(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// Immediately terminates the ephemeral UI process (0 B background WebView RAM).
+/// Terminates the ephemeral UI process (0 B WebView RAM), placing HPW in the system tray if enabled.
 #[tauri::command]
-pub fn exit_ephemeral(app: AppHandle) {
+pub fn exit_ephemeral(app: AppHandle, state: State<'_, AppBackendState>) {
+    crate::tray_spawn::ensure_tray_on_close(&state);
     app.exit(0);
 }
 

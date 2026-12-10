@@ -230,7 +230,7 @@ function createPreviewStore() {
       { id: 'obsidian-pq', name: 'Obsidian PQ', builtin: true, stylesheet_url: 'themes/obsidian-pq/theme.css' },
     ],
     pq_update: {
-      current_version: '0.2.0',
+      current_version: '0.2.1',
       latest_version: null,
       update_available: false,
       verified: false,
@@ -461,7 +461,7 @@ const MOCK = {
   check_pq_update: () => {
     const { dash } = P();
     dash.pq_update = {
-      current_version: '0.2.0',
+      current_version: '0.2.1',
       latest_version: '0.2.0',
       update_available: true,
       verified: true,

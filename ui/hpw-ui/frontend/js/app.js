@@ -987,7 +987,7 @@ async function saveRouteRules(silent = false) {
 function formatPqReport(pq) {
   const mark = (ok) => (ok ? 'OK ✓' : 'не проверено');
   return [
-    `Текущая версия:  ${pq.current_version || '0.2.0'}`,
+    `Текущая версия:  ${pq.current_version || '0.2.1'}`,
     `Новая версия:    ${pq.latest_version || '—'}`,
     `Статус:          ${pq.status_message || '—'}`,
     '',

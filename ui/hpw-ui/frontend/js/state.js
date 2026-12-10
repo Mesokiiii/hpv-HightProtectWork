@@ -110,7 +110,7 @@ export const state = {
   activeThemeUrl: '',
   themes: [],
   pqUpdate: {
-    current_version: '0.2.0',
+    current_version: '0.2.1',
     latest_version: null,
     update_available: false,
     verified: false,
