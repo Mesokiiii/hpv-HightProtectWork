@@ -1,7 +1,7 @@
 //! Dual-port blocking loopback accept gateway with sub-millisecond shutdown.
 
 use std::io::{self, ErrorKind};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -21,22 +21,21 @@ pub struct LocalProxyRelay {
 
 impl LocalProxyRelay {
     /// Bind both loopback listeners (`0` = ephemeral OS port) and spawn acceptors.
-    pub fn start(
-        listen_http: u16,
-        listen_socks: u16,
-        target_http: u16,
-        target_socks: u16,
+    pub fn start(listen_http: u16, listen_socks: u16, target_http: u16, target_socks: u16) -> io::Result<Self> {
+        Self::start_with_bind(Ipv4Addr::LOCALHOST, listen_http, listen_socks, target_http, target_socks)
+    }
+
+    /// Bind both listeners on `bind_ip` (e.g. `127.0.0.1` or `0.0.0.0` for LAN sharing).
+    pub fn start_with_bind(
+        bind_ip: Ipv4Addr, listen_http: u16, listen_socks: u16, target_http: u16, target_socks: u16,
     ) -> io::Result<Self> {
         if listen_http == listen_socks && listen_http != 0 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "listen_http and listen_socks must differ when non-zero",
-            ));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "listen_http and listen_socks must differ when non-zero"));
         }
 
-        let http_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], listen_http)))?;
+        let http_listener = TcpListener::bind(SocketAddr::from((bind_ip, listen_http)))?;
         let actual_http = http_listener.local_addr()?.port();
-        let socks_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], listen_socks)))?;
+        let socks_listener = TcpListener::bind(SocketAddr::from((bind_ip, listen_socks)))?;
         let actual_socks = socks_listener.local_addr()?.port();
 
         let shared = Arc::new(RelayShared::new(target_http, target_socks));

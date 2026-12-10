@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use super::sock_opts::configure_tcp_socket;
 use super::state::RelayShared;
 
 /// Maximum concurrent proxied loopback connections allowed across both ports.
@@ -49,27 +50,34 @@ impl Drop for ConnGuard {
 /// Admit a client stream and spawn its bidirectional loopback bridge worker.
 pub(super) fn spawn_bridge(client: TcpStream, target_port: u16, shared: Arc<RelayShared>) {
     if target_port == 0 {
+        shared.inc_rejected_conn();
         return;
     }
-    let Some(guard) = ConnGuard::try_acquire(shared) else {
+    let Some(guard) = ConnGuard::try_acquire(Arc::clone(&shared)) else {
+        shared.inc_rejected_conn();
         return;
     };
-    let _ = thread::Builder::new()
+    if thread::Builder::new()
         .name("hpw-relay-conn".into())
         .stack_size(PUMP_THREAD_STACK)
         .spawn(move || {
             let _guard = guard;
             bridge_connection(client, target_port, &_guard.shared);
-        });
+        })
+        .is_err()
+    {
+        shared.inc_rejected_conn();
+    }
 }
 
 fn bridge_connection(client: TcpStream, target_port: u16, shared: &RelayShared) {
-    let _ = client.set_nodelay(true);
+    configure_tcp_socket(&client);
     let upstream_addr = SocketAddr::from(([127, 0, 0, 1], target_port));
     let Ok(upstream) = TcpStream::connect_timeout(&upstream_addr, UPSTREAM_CONNECT_TIMEOUT) else {
+        shared.inc_failed_dial();
         return;
     };
-    let _ = upstream.set_nodelay(true);
+    configure_tcp_socket(&upstream);
 
     thread::scope(|scope| {
         let rx_res = thread::Builder::new()

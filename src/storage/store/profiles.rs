@@ -8,6 +8,7 @@ use crate::storage::format::record::kind;
 use crate::storage::format::wal::WalFile;
 use crate::storage::store::profile_codec::{decode_profile, encode_profile};
 use crate::storage::store::settings::AppSettings;
+use crate::storage::store::settings_v2::AppSettingsV2;
 use crate::storage::store::sub_codec::{
     decode_subscription, encode_subscription, SubscriptionEntry,
 };
@@ -19,6 +20,7 @@ pub struct ProfileStore {
     pub(super) profiles: BTreeMap<String, ServerProfile>,
     pub(super) subscriptions: BTreeMap<String, SubscriptionEntry>,
     pub(super) settings: AppSettings,
+    pub(super) settings_v2: Option<AppSettingsV2>,
 }
 
 impl ProfileStore {
@@ -28,6 +30,7 @@ impl ProfileStore {
         let mut profiles = BTreeMap::new();
         let mut subscriptions = BTreeMap::new();
         let mut settings = AppSettings::default();
+        let mut settings_v2 = None;
 
         for rec in wal.replay()? {
             match rec.kind {
@@ -52,16 +55,16 @@ impl ProfileStore {
                 kind::SETTINGS => {
                     settings = AppSettings::decode(&rec.payload)?;
                 }
+                kind::SETTINGS_V2 => {
+                    let mut v2 = AppSettingsV2::decode(&rec.payload)?;
+                    v2.v2_persisted = true;
+                    settings_v2 = Some(v2);
+                }
                 _ => {}
             }
         }
 
-        Ok(Self {
-            wal,
-            profiles,
-            subscriptions,
-            settings,
-        })
+        Ok(Self { wal, profiles, subscriptions, settings, settings_v2 })
     }
 
     /// Inserts or updates a server profile, auto-finalizing its `id` if empty.
@@ -108,8 +111,11 @@ impl ProfileStore {
 
     /// Atomically compacts the WAL so only live profiles, subscriptions, and settings remain.
     pub fn compact(&mut self) -> Result<(), StorageError> {
-        let mut live = Vec::with_capacity(self.profiles.len() + self.subscriptions.len() + 1);
+        let mut live = Vec::with_capacity(self.profiles.len() + self.subscriptions.len() + 2);
         live.push((kind::SETTINGS, self.settings.encode()?));
+        if let Some(ref v2) = self.settings_v2 {
+            live.push((kind::SETTINGS_V2, v2.encode()?));
+        }
         for p in self.profiles.values() {
             live.push((kind::PROFILE_PUT, encode_profile(p)?));
         }

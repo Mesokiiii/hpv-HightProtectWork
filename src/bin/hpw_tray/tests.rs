@@ -117,16 +117,27 @@ fn test_resolve_sibling_ui_windows_fallback_to_new_hpw() {
 
 #[test]
 fn test_status_formatting_and_trim_working_set() {
-    let resp = IpcResponse::Status {
-        connected: true,
-        active_profile: Some("pq-eu-1".to_string()),
-        tun_mode: false,
-        kill_switch: true,
-        system_proxy: Some("127.0.0.1:10809".to_string()),
+    let armed = IpcResponse::Status {
+        connected: true, active_profile: Some("pq-eu-1".into()), tun_mode: true,
+        kill_switch: true, kill_switch_desired: true, kill_switch_lockdown: false,
+        system_proxy: None,
     };
-    let line = format_status_summary(&resp);
-    assert!(line.contains("Connected"));
-    assert!(line.contains("pq-eu-1"));
-    assert!(line.contains("KS:ON"));
+    let line = format_status_summary(&armed);
+    assert!(line.contains("Connected") && line.contains("pq-eu-1") && line.contains("KS:ON"));
+
+    let wait = IpcResponse::Status {
+        connected: true, active_profile: Some("pq-eu-1".into()), tun_mode: false,
+        kill_switch: false, kill_switch_desired: true, kill_switch_lockdown: false,
+        system_proxy: Some("127.0.0.1:10809".into()),
+    };
+    assert!(format_status_summary(&wait).contains("KS:WAIT"));
+
+    let lockdown = IpcResponse::Status {
+        connected: false, active_profile: Some("pq-eu-1".into()), tun_mode: true,
+        kill_switch: true, kill_switch_desired: true, kill_switch_lockdown: true,
+        system_proxy: None,
+    };
+    assert!(format_status_summary(&lockdown).contains("LOCKDOWN"));
+
     assert!(trim_working_set(), "trim_working_set must be callable and succeed from hpw-tray");
 }

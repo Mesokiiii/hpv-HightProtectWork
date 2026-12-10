@@ -57,7 +57,8 @@ fn check_runtime() -> Result<String, String> {
     pool.free(id);
     let port = CompletionPort::new().map_err(|e| e.to_string())?;
     let mut ctx = IoContext::new(42, IoOp::Read, id, 0xCAFE);
-    port.post(64, 7, &mut ctx).map_err(|e| e.to_string())?;
+    // SAFETY: `ctx` stays pinned on this stack frame until dequeued by `poll` on the next line.
+    unsafe { port.post(64, 7, &mut ctx) }.map_err(|e| e.to_string())?;
     let ev = port.poll(500).map_err(|e| e.to_string())?.ok_or("IOCP poll timeout")?;
     if ev.conn_id != 42 || ev.bytes != 64 {
         return Err("IOCP completion event mismatch".into());

@@ -1,7 +1,8 @@
-//! Windows OS crash-recovery executors (WinINet proxy restore, WFP BFE note, split route cleanup).
+//! Windows OS crash-recovery executors (WinINet proxy restore, WFP BFE note, route cleanup).
 
 use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use super::super::journal::NetStateJournal;
@@ -51,21 +52,22 @@ pub(super) fn heal_firewall(dry_run: bool, actions: &mut Vec<String>) -> bool {
     true
 }
 
-/// Removes stale IPv4 split-default (`0.0.0.0/1`, `128.0.0.0/1`) and optional `/32` bypass routes.
+/// Removes stale legacy IPv4 split-default (`0.0.0.0/1`, `128.0.0.0/1`) and all `/32` bypass
+/// routes using the explicit `System32\route.exe` path. Never deletes global `0.0.0.0/0`.
 pub(super) fn heal_routes(
-    bypass_v4: Option<Ipv4Addr>,
+    bypass_v4: &[Ipv4Addr],
     dry_run: bool,
     actions: &mut Vec<String>,
 ) -> bool {
-    let ip_owned = bypass_v4.map(|ip| ip.to_string());
-    let mut specs: Vec<(String, [&str; 4])> = vec![
-        ("0.0.0.0/1".to_owned(), ["delete", "0.0.0.0", "mask", "128.0.0.0"]),
-        ("128.0.0.0/1".to_owned(), ["delete", "128.0.0.0", "mask", "128.0.0.0"]),
+    let mut specs: Vec<(String, Vec<String>)> = vec![
+        ("0.0.0.0/1".into(), vec!["delete".into(), "0.0.0.0".into(), "mask".into(), "128.0.0.0".into()]),
+        ("128.0.0.0/1".into(), vec!["delete".into(), "128.0.0.0".into(), "mask".into(), "128.0.0.0".into()]),
     ];
-    if let Some(ref ip_str) = ip_owned {
+    for &ip in bypass_v4 {
+        let ip_s = ip.to_string();
         specs.push((
-            format!("{ip_str}/32"),
-            ["delete", ip_str.as_str(), "mask", "255.255.255.255"],
+            format!("{ip_s}/32"),
+            vec!["delete".into(), ip_s, "mask".into(), "255.255.255.255".into()],
         ));
     }
     if dry_run {
@@ -74,9 +76,10 @@ pub(super) fn heal_routes(
         }
         return true;
     }
+    let route_exe = sys32_route_exe();
     let mut ok = true;
     for (label, args) in &specs {
-        let res = Command::new("route.exe")
+        let res = Command::new(&route_exe)
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -93,4 +96,9 @@ pub(super) fn heal_routes(
         }
     }
     ok
+}
+
+fn sys32_route_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    PathBuf::from(root).join("System32").join("route.exe")
 }

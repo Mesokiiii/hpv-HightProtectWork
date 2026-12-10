@@ -104,7 +104,8 @@ impl NamedPipeServer {
                 return Err(IpcError::OsError { func: "ConnectNamedPipe", code });
             }
         }
-        match verify_pipe_client(handle.as_raw(), &self.config.peer_policy) {
+        // SAFETY: `handle` is a live connected server pipe instance owned by this function.
+        match unsafe { verify_pipe_client(handle.as_raw(), &self.config.peer_policy) } {
             Ok(peer) => Ok((WinNamedPipeStream::new(handle, true), peer)),
             Err(reject) => {
                 // SAFETY: Immediately disconnect unauthorized peer before reading.

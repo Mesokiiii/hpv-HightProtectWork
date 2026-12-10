@@ -60,13 +60,14 @@ pub fn validate_route_rule(kind: RouteMatchKind, pattern: &str) -> Result<(), St
         return Err(StorageError::InvalidFormat("route pattern contains control bytes"));
     }
     match kind {
-        RouteMatchKind::CidrV4 => {
-            parse_cidr_v4(trimmed)?;
+        RouteMatchKind::DomainExact | RouteMatchKind::DomainSuffix | RouteMatchKind::DomainKeyword => {
+            if trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\' | '`')) {
+                return Err(StorageError::InvalidFormat("domain pattern has forbidden whitespace/quote/ctrl"));
+            }
         }
-        RouteMatchKind::CidrV6 => {
-            parse_cidr_v6(trimmed)?;
-        }
-        _ => {}
+        RouteMatchKind::CidrV4 => { parse_cidr_v4(trimmed)?; }
+        RouteMatchKind::CidrV6 => { parse_cidr_v6(trimmed)?; }
+        RouteMatchKind::Process => {}
     }
     Ok(())
 }

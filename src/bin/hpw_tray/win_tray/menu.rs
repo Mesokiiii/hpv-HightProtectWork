@@ -2,6 +2,7 @@
 
 use core::ptr;
 
+use new_hpw::app::ui::tray::TrayIcon;
 use new_hpw::ipc::commands::{IpcCommand, IpcResponse};
 use new_hpw::os::win32::ffi::types::{to_wide_null, HWND, UINT};
 use new_hpw::os::win32::ffi::user32::{
@@ -9,13 +10,14 @@ use new_hpw::os::win32::ffi::user32::{
     TrackPopupMenu, MF_SEPARATOR, MF_STRING, POINT, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON,
 };
+use new_hpw::os::win32::memory::working_set::trim_working_set;
 
 use crate::ipc_bridge::{
     format_response_message, format_status_summary, send_ipc_command, toggle_connection,
 };
 use crate::spawn_ui::launch_ui_for_config;
 
-use super::TrayState;
+use super::{TrayState, TRAY_ICON_ID};
 
 const WM_NULL: UINT = 0x0000;
 pub(super) const MENU_OPEN_UI: usize = 1001;
@@ -27,8 +29,8 @@ pub(super) const MENU_QUIT: usize = 1004;
 pub(super) fn refresh_status(state: &mut TrayState) -> bool {
     match send_ipc_command(&state.cfg, &IpcCommand::Status) {
         Ok(resp) => {
-            if let IpcResponse::Status { connected, .. } = &resp {
-                state.connected = *connected;
+            if let IpcResponse::Status { connected, kill_switch_lockdown, .. } = &resp {
+                state.connected = *connected || *kill_switch_lockdown;
             }
             state.tray.set_tooltip(&format!("new_hpw — {}", format_status_summary(&resp)));
         }
@@ -38,6 +40,16 @@ pub(super) fn refresh_status(state: &mut TrayState) -> bool {
         }
     }
     state.connected
+}
+
+/// Re-adds the notification area icon after `explorer.exe` restarts (`TaskbarCreated`).
+pub(super) fn readd_tray_icon(state: &mut TrayState, hwnd: HWND) {
+    state.tray.remove();
+    if let Ok(t) = TrayIcon::add(hwnd, TRAY_ICON_ID, state.icon, "new_hpw — PQ-VPN") {
+        state.tray = t;
+        let _ = refresh_status(state);
+    }
+    let _ = trim_working_set();
 }
 
 /// Dispatches a non-quit tray context menu selection via burst IPC or sibling UI spawn.
@@ -53,9 +65,21 @@ pub(super) fn execute_menu_action(state: &mut TrayState, cmd: usize) {
                 let lbl = if out.connected { "Connected" } else { "Disconnected" };
                 state.tray.set_tooltip(&format!("new_hpw — {lbl}"));
             }
+            Err(e) if e.contains("TUN_NEEDS_ADMIN") => {
+                eprintln!("[hpw-tray] toggle needs admin for TUN: {e}");
+                state.tray.set_tooltip("HPW — Нужны права Админа для TUN");
+                if let Err(ui_err) = launch_ui_for_config(&state.cfg, None) {
+                    eprintln!("[hpw-tray] open UI failed: {ui_err}");
+                }
+            }
             Err(e) => {
                 eprintln!("[hpw-tray] toggle failed: {e}");
-                state.tray.set_tooltip("new_hpw — Daemon Offline");
+                let tip = if e.starts_with("daemon error") {
+                    "new_hpw — Toggle Failed"
+                } else {
+                    "new_hpw — Daemon Offline"
+                };
+                state.tray.set_tooltip(tip);
             }
         },
         MENU_NET_HEAL => {

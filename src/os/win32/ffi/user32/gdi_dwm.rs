@@ -82,8 +82,11 @@ extern "system" {
 type DwmSetWindowAttributeFn = unsafe extern "system" fn(HWND, DWORD, LPCVOID, DWORD) -> i32;
 
 /// Enables/disables Windows 10/11 immersive dark titlebar via dynamic `dwmapi.dll` lookup.
+///
+/// # Safety
+/// `hwnd` must be a valid Win32 window handle owned by the calling process.
 #[cfg(windows)]
-pub fn set_dark_title_bar(hwnd: HWND, enabled: bool) -> Result<(), Win32Error> {
+pub unsafe fn set_dark_title_bar(hwnd: HWND, enabled: bool) -> Result<(), Win32Error> {
     let dll = to_wide_null("dwmapi.dll");
     // SAFETY: Loads `dwmapi.dll` strictly from System32.
     let module = unsafe { LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };

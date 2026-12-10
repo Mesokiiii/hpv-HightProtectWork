@@ -5,6 +5,7 @@ use crate::ipc::IpcError;
 
 pub use super::response_ext::RedactedProfile;
 use super::response_ext::{v2_resp_from_json, v2_resp_to_json};
+use super::response_status::{status_from_json, status_to_json};
 pub use super::response_sub::RedactedSubscription;
 
 /// Runtime traffic and session statistics snapshot returned by `GetStats`.
@@ -26,6 +27,8 @@ pub enum IpcResponse {
         active_profile: Option<String>,
         tun_mode: bool,
         kill_switch: bool,
+        kill_switch_desired: bool,
+        kill_switch_lockdown: bool,
         system_proxy: Option<String>,
     },
     Stats(StatsSnapshot),
@@ -50,18 +53,7 @@ impl IpcResponse {
             Self::Ok { message } => {
                 obj_resp("ok", vec![("message".into(), JsonVal::Str(message.clone()))])
             }
-            Self::Status {
-                connected, active_profile, tun_mode, kill_switch, system_proxy,
-            } => obj_resp(
-                "status",
-                vec![
-                    ("connected".into(), JsonVal::Bool(*connected)),
-                    ("active_profile".into(), opt_to_json(active_profile)),
-                    ("tun_mode".into(), JsonVal::Bool(*tun_mode)),
-                    ("kill_switch".into(), JsonVal::Bool(*kill_switch)),
-                    ("system_proxy".into(), opt_to_json(system_proxy)),
-                ],
-            ),
+            Self::Status { .. } => status_to_json(self),
             Self::Stats(s) => obj_resp(
                 "stats",
                 vec![
@@ -87,13 +79,7 @@ impl IpcResponse {
         match val.req_str("resp")? {
             "pong" => Ok(Self::Pong),
             "ok" => Ok(Self::Ok { message: val.req_str("message")?.to_owned() }),
-            "status" => Ok(Self::Status {
-                connected: val.req_bool("connected")?,
-                active_profile: val.opt_str("active_profile")?,
-                tun_mode: val.req_bool("tun_mode")?,
-                kill_switch: val.req_bool("kill_switch")?,
-                system_proxy: val.opt_str("system_proxy")?,
-            }),
+            "status" => status_from_json(val),
             "stats" => Ok(Self::Stats(StatsSnapshot {
                 bytes_tx: req_u64(val, "bytes_tx")?,
                 bytes_rx: req_u64(val, "bytes_rx")?,

@@ -1,16 +1,17 @@
 //! Short-lived burst KMAC256 IPC client bridging `hpw-tray` to `hpwd`.
 //!
 //! Opens a single authenticated Named Pipe (Windows) or Unix Domain Socket (Linux),
-//! executes the command burst, drops the transport immediately so `hpwd` trims idle
-//! pages back to ~128 KiB, and calls `trim_working_set()` on this process.
+//! executes the command burst, drops the transport immediately, and trims working set.
 
 use std::path::PathBuf;
 
+use new_hpw::app::daemon::service::default_data_dir;
 use new_hpw::ipc::commands::{IpcCommand, IpcResponse};
 use new_hpw::ipc::wire::session_key::default_ipc_key_dir;
 #[cfg(any(windows, target_os = "linux"))]
 use new_hpw::ipc::wire::session_key::read_session_key;
 use new_hpw::os::win32::memory::working_set::trim_working_set;
+use new_hpw::storage::ProfileStore;
 
 use crate::args::TrayConfig;
 
@@ -28,8 +29,7 @@ pub fn resolve_key_dir(cfg: &TrayConfig) -> PathBuf {
     cfg.key_dir.clone().unwrap_or_else(default_ipc_key_dir)
 }
 
-/// Sends one KMAC256-authenticated [`IpcCommand`], drops the stream immediately,
-/// and trims the current process working set.
+/// Sends one KMAC256-authenticated [`IpcCommand`], drops the stream, and trims working set.
 pub fn send_ipc_command(cfg: &TrayConfig, cmd: &IpcCommand) -> Result<IpcResponse, String> {
     run_burst(cfg, |client| client.call_cmd(cmd))
 }
@@ -53,11 +53,17 @@ pub fn format_response_message(resp: &IpcResponse) -> Result<String, String> {
 /// Formats an [`IpcResponse::Status`] for tray hover tooltips and Waybar/CLI status bars.
 pub fn format_status_summary(resp: &IpcResponse) -> String {
     match resp {
-        IpcResponse::Status { connected, active_profile, tun_mode, kill_switch, .. } => {
+        IpcResponse::Status {
+            connected, active_profile, tun_mode,
+            kill_switch, kill_switch_desired, kill_switch_lockdown, ..
+        } => {
             let state = if *connected { "Connected" } else { "Disconnected" };
             let prof = active_profile.as_deref().unwrap_or("none");
             let mode = if *tun_mode { "TUN" } else { "Proxy" };
-            let ks = if *kill_switch { "KS:ON" } else { "KS:OFF" };
+            let ks = if *kill_switch_lockdown { "LOCKDOWN" }
+                else if *kill_switch { "KS:ON" }
+                else if *kill_switch_desired { "KS:WAIT" }
+                else { "KS:OFF" };
             format!("{state} | {prof} | {mode} | {ks}")
         }
         IpcResponse::Error { code, message } => format!("Error ({code}): {message}"),
@@ -84,22 +90,16 @@ impl BurstClient for new_hpw::ipc::unix::UnixIpcClient {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn run_burst<R, F>(cfg: &TrayConfig, f: F) -> Result<R, String>
-where
-    F: FnOnce(&mut dyn BurstClient) -> Result<R, String>,
-{
+fn run_burst<R>(cfg: &TrayConfig, f: impl FnOnce(&mut dyn BurstClient) -> Result<R, String>) -> Result<R, String> {
     let key_dir = resolve_key_dir(cfg);
     let token = read_session_key(&key_dir, &cfg.session_id)
         .map_err(|e| format!("failed to read IPC key in '{}': {e}", key_dir.display()))?;
-
     #[cfg(windows)]
     let mut client = new_hpw::ipc::pipe::IpcClient::connect_named_pipe(&cfg.session_id, token)
         .map_err(|e| format!("named pipe connect '{}' failed: {e}", cfg.session_id))?;
-
     #[cfg(target_os = "linux")]
     let mut client = new_hpw::ipc::unix::UnixIpcClient::connect_session(&cfg.session_id, token)
         .map_err(|e| format!("unix socket connect '{}' failed: {e}", cfg.session_id))?;
-
     let result = f(&mut client);
     drop(client);
     let _ = trim_working_set();
@@ -107,23 +107,22 @@ where
 }
 
 #[cfg(all(not(windows), not(target_os = "linux")))]
-fn run_burst<R, F>(_cfg: &TrayConfig, _f: F) -> Result<R, String>
-where
-    F: FnOnce(&mut dyn BurstClient) -> Result<R, String>,
-{
+fn run_burst<R>(_cfg: &TrayConfig, _f: impl FnOnce(&mut dyn BurstClient) -> Result<R, String>) -> Result<R, String> {
     let _ = trim_working_set();
     Err("burst IPC transport requires Windows or Linux".to_string())
 }
 
 fn toggle_on_client(client: &mut dyn BurstClient) -> Result<ToggleOutcome, String> {
     match client.call_cmd(&IpcCommand::Status)? {
-        IpcResponse::Status { connected: true, .. } => {
+        IpcResponse::Status { connected: true, .. }
+        | IpcResponse::Status { kill_switch_lockdown: true, .. } => {
             let resp = client.call_cmd(&IpcCommand::Disconnect)?;
             Ok(ToggleOutcome { connected: false, message: format_response_message(&resp)? })
         }
         IpcResponse::Status { connected: false, active_profile, tun_mode, .. } => {
             let profile_id = pick_connect_profile(client, active_profile);
-            let resp = client.call_cmd(&IpcCommand::Connect { profile_id, tun_mode })?;
+            let use_tun = resolve_preferred_tun_mode(tun_mode);
+            let resp = client.call_cmd(&IpcCommand::Connect { profile_id, tun_mode: use_tun })?;
             Ok(ToggleOutcome { connected: true, message: format_response_message(&resp)? })
         }
         IpcResponse::Error { code, message } => Err(format!("status error ({code}): {message}")),
@@ -131,14 +130,16 @@ fn toggle_on_client(client: &mut dyn BurstClient) -> Result<ToggleOutcome, Strin
     }
 }
 
+fn resolve_preferred_tun_mode(fallback: bool) -> bool {
+    let wal = default_data_dir().join("profiles.wal");
+    if !wal.exists() { return fallback; }
+    ProfileStore::open(&wal).map(|s| s.settings().tun_mode).unwrap_or(fallback)
+}
+
 fn pick_connect_profile(client: &mut dyn BurstClient, active: Option<String>) -> String {
-    if let Some(id) = active.filter(|s| !s.is_empty()) {
-        return id;
-    }
+    if let Some(id) = active.filter(|s| !s.is_empty()) { return id; }
     if let Ok(IpcResponse::Profiles(list)) = client.call_cmd(&IpcCommand::ListProfiles) {
-        if let Some(first) = list.into_iter().next() {
-            return first.id;
-        }
+        if let Some(first) = list.into_iter().next() { return first.id; }
     }
     FALLBACK_PROFILE_ID.to_string()
 }

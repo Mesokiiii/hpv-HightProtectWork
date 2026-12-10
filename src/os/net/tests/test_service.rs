@@ -63,7 +63,7 @@ fn raii_drop_safety_in_dry_run() {
     {
         let mut ks = KillSwitch::new_dry_run();
         let cfg = KillSwitchConfig::new(0x10, Vec::new()).with_dry_run(true);
-        assert_eq!(ks.arm(&cfg).unwrap(), 8);
+        assert_eq!(ks.arm(&cfg).unwrap(), 31);
         assert!(ks.is_armed());
     }
     {

@@ -9,10 +9,12 @@ use super::xray_launch::{
 };
 use crate::net::proxy::relay::{LocalProxyRelay, RelayStats};
 use crate::protocol::ServerProfile;
-use crate::storage::config_gen::{generate_xray_config, CoreSupervisor, SupervisorConfig};
+use crate::storage::config_gen::{
+    generate_xray_config_with_hints, CoreSupervisor, SupervisorConfig, XrayRuntimeHints,
+};
 use crate::storage::{AppSettings, RouteRule};
 
-const DRAIN_DELAY: Duration = Duration::from_millis(35);
+const DRAIN_DELAY: Duration = Duration::from_millis(2000);
 
 /// Result of launching or hot-swapping an Xray A/B slot.
 pub(super) enum SwitchOutcome {
@@ -60,7 +62,8 @@ impl SwitchEngine {
 
     /// Starts a standby Xray slot and switches the relay to it.
     pub(super) fn switch_or_start(
-        &mut self, dir: &Path, profile: &ServerProfile, settings: &AppSettings, rules: &[RouteRule],
+        &mut self, dir: &Path, profile: &ServerProfile, settings: &AppSettings,
+        rules: &[RouteRule], hints: &XrayRuntimeHints,
     ) -> Result<SwitchOutcome, String> {
         self.join_pending_drain();
         let started = Instant::now();
@@ -79,7 +82,7 @@ impl SwitchEngine {
         let mut slot_settings = settings.clone();
         slot_settings.http_port = slot_http;
         slot_settings.socks_port = slot_socks;
-        let xray_json = generate_xray_config(profile, &slot_settings, rules)
+        let xray_json = generate_xray_config_with_hints(profile, &slot_settings, rules, hints)
             .map_err(|e| format!("xray config failed: {e}"))?;
 
         let (exe_path, allowed_dirs, expected_sha3_512) = self.resolve_xray_binary(dir)?;

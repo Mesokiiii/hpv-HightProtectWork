@@ -26,7 +26,8 @@ fn test_iocp_roundtrip_and_offset0_recovery() {
         let port = CompletionPort::new().expect("CreateIoCompletionPort must succeed");
         assert!(port.poll(0).expect("empty poll").is_none());
 
-        port.post(512, 99, &mut ctx as *mut IoContext)
+        // SAFETY: `ctx` lives on this stack frame until dequeued by `poll` below.
+        unsafe { port.post(512, 99, &mut ctx as *mut IoContext) }
             .expect("PostQueuedCompletionStatus must succeed");
         let ev = port
             .poll(1_000)

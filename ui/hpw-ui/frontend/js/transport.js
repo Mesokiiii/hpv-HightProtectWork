@@ -109,8 +109,8 @@ const FUTURE_30D = Math.floor(Date.now() / 1000) + 30 * 86400;
 
 function createPreviewStore() {
   const settings = {
-    mode: 'tun',
-    killSwitch: true,
+    mode: 'proxy',
+    killSwitch: false,
     connectOnLaunch: false,
     autostart: false,
     trayOnClose: true,
@@ -214,8 +214,11 @@ function createPreviewStore() {
     daemon_online: true,
     connected: false,
     active_profile: 'eu-auto',
-    tun_mode: true,
-    kill_switch: true,
+    tun_mode: false,
+    kill_switch: false,
+    kill_switch_desired: false,
+    kill_switch_lockdown: false,
+    kill_switch_state: 'off',
     system_proxy: null,
     cipher_suite: 'ML-KEM-1024+X25519+Dual-AEAD',
     stats: { bytes_tx: 4812940, bytes_rx: 28491204, active_connections: 0, uptime_secs: 0 },
@@ -227,7 +230,7 @@ function createPreviewStore() {
       { id: 'obsidian-pq', name: 'Obsidian PQ', builtin: true, stylesheet_url: 'themes/obsidian-pq/theme.css' },
     ],
     pq_update: {
-      current_version: '0.1.0',
+      current_version: '0.2.0',
       latest_version: null,
       update_available: false,
       verified: false,
@@ -248,16 +251,34 @@ function createPreviewStore() {
 let preview = null;
 const P = () => (preview ??= createPreviewStore());
 
+function syncPreviewKillSwitch(store) {
+  const desired = Boolean(store.settings.killSwitch);
+  const lockdown = Boolean(store.dash.kill_switch_lockdown);
+  const armed = lockdown || (desired && Boolean(store.dash.connected) && Boolean(store.dash.tun_mode));
+  store.dash.kill_switch = armed;
+  store.dash.kill_switch_desired = desired;
+  store.dash.kill_switch_lockdown = lockdown;
+  store.dash.kill_switch_state = lockdown
+    ? 'lockdown'
+    : armed
+      ? 'armed'
+      : desired
+        ? 'standby'
+        : 'off';
+}
+
 const MOCK = {
   ui_ready: () => null,
   exit_ephemeral: () => null,
   get_dashboard_state: () => {
-    const { dash } = P();
+    const store = P();
+    const { dash } = store;
     if (dash.connected) {
       dash.stats.uptime_secs += 2;
       dash.stats.bytes_tx += 14320;
       dash.stats.bytes_rx += 89600;
     }
+    syncPreviewKillSwitch(store);
     return dash;
   },
   list_subscriptions: () => P().subscriptions,
@@ -317,27 +338,34 @@ const MOCK = {
   },
   allow_subscription_hwid: ({ tag }) => MOCK.refresh_subscription({ tag, allowHwid: true }),
   connect_profile: ({ profileId, tunMode }) => {
-    const { dash } = P();
+    const store = P();
+    const { dash } = store;
     const prof = dash.profiles.find((x) => x.id === profileId) || dash.profiles[0];
     if (!prof) throw new Error('Нет доступного профиля');
     dash.connected = true;
     dash.active_profile = prof.id;
     dash.tun_mode = Boolean(tunMode);
+    dash.kill_switch_lockdown = false;
     dash.stats.active_connections = 6;
     dash.stats.uptime_secs = 0;
+    syncPreviewKillSwitch(store);
     return { ok: true, message: `Подключено: ${prof.name}` };
   },
   disconnect_vpn: () => {
-    const { dash } = P();
+    const store = P();
+    const { dash } = store;
     dash.connected = false;
+    dash.kill_switch_lockdown = false;
     dash.stats.active_connections = 0;
     dash.stats.uptime_secs = 0;
+    syncPreviewKillSwitch(store);
     return { ok: true, message: 'Отключено' };
   },
   set_kill_switch: ({ enabled }) => {
     const store = P();
-    store.dash.kill_switch = Boolean(enabled);
     store.settings.killSwitch = Boolean(enabled);
+    if (!enabled) store.dash.kill_switch_lockdown = false;
+    syncPreviewKillSwitch(store);
     return { ok: true, message: enabled ? 'Kill Switch включён' : 'Kill Switch выключен' };
   },
   set_system_proxy: ({ hostPort }) => {
@@ -359,14 +387,20 @@ const MOCK = {
   run_resilience_check: () => ({ ok: true, message: 'Сетевая устойчивость: шлюз и DNS доступны' }),
   get_settings: () => P().settings,
   save_settings: ({ settings }) => {
-    Object.assign(P().settings, settings || {});
-    P().dash.kill_switch = Boolean(P().settings.killSwitch);
-    P().dash.tun_mode = P().settings.mode === 'tun';
-    return P().settings;
+    const store = P();
+    Object.assign(store.settings, settings || {});
+    if (!store.settings.killSwitch) store.dash.kill_switch_lockdown = false;
+    if (!store.dash.connected) store.dash.tun_mode = store.settings.mode === 'tun';
+    syncPreviewKillSwitch(store);
+    return store.settings;
   },
   reset_settings: () => {
+    const store = P();
     const fresh = createPreviewStore().settings;
-    P().settings = fresh;
+    store.settings = fresh;
+    store.dash.kill_switch_lockdown = false;
+    if (!store.dash.connected) store.dash.tun_mode = fresh.mode === 'tun';
+    syncPreviewKillSwitch(store);
     return fresh;
   },
   list_route_rules: () => P().rules,
@@ -427,7 +461,7 @@ const MOCK = {
   check_pq_update: () => {
     const { dash } = P();
     dash.pq_update = {
-      current_version: '0.1.0',
+      current_version: '0.2.0',
       latest_version: '0.2.0',
       update_available: true,
       verified: true,

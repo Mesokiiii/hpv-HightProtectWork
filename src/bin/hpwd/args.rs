@@ -4,12 +4,14 @@ use std::path::PathBuf;
 
 use new_hpw::app::daemon::service::default_data_dir;
 use new_hpw::ipc::pipe::format_pipe_name;
+use new_hpw::ipc::wire::default_ipc_key_dir;
 
 /// Runtime configuration for `hpwd.exe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonConfig {
     pub session_id: String,
     pub data_dir: PathBuf,
+    pub key_dir: PathBuf,
     pub dry_run: bool,
     pub below_normal: bool,
 }
@@ -30,6 +32,7 @@ where
 {
     let mut session_id: Option<String> = None;
     let mut data_dir: Option<PathBuf> = None;
+    let mut key_dir: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut below_normal = false;
 
@@ -41,31 +44,22 @@ where
             "--dry-run" => dry_run = true,
             "--below-normal" => below_normal = true,
             "--session" | "--session-id" | "-s" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "option '--session' requires a <id> value".to_string())?;
+                let val = args.next().ok_or_else(|| "option '--session' requires a <id> value".to_string())?;
                 session_id = Some(val);
             }
             "--data-dir" | "-d" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "option '--data-dir' requires a <path> value".to_string())?;
-                if val.is_empty() {
-                    return Err("option '--data-dir' path cannot be empty".to_string());
-                }
-                data_dir = Some(PathBuf::from(val));
+                data_dir = Some(parse_nonempty_path("--data-dir", args.next())?);
+            }
+            "--key-dir" | "-k" => {
+                key_dir = Some(parse_nonempty_path("--key-dir", args.next())?);
             }
             other => {
-                if let Some(val) = other
-                    .strip_prefix("--session=")
-                    .or_else(|| other.strip_prefix("--session-id="))
-                {
+                if let Some(val) = other.strip_prefix("--session=").or_else(|| other.strip_prefix("--session-id=")) {
                     session_id = Some(val.to_string());
                 } else if let Some(val) = other.strip_prefix("--data-dir=") {
-                    if val.is_empty() {
-                        return Err("option '--data-dir' path cannot be empty".to_string());
-                    }
-                    data_dir = Some(PathBuf::from(val));
+                    data_dir = Some(parse_nonempty_path("--data-dir", Some(val.to_string()))?);
+                } else if let Some(val) = other.strip_prefix("--key-dir=") {
+                    key_dir = Some(parse_nonempty_path("--key-dir", Some(val.to_string()))?);
                 } else {
                     return Err(format!("unknown option '{other}' (use --help for usage)"));
                 }
@@ -79,9 +73,18 @@ where
     Ok(HpwdAction::Run(DaemonConfig {
         session_id: resolved_session,
         data_dir: data_dir.unwrap_or_else(default_data_dir),
+        key_dir: key_dir.unwrap_or_else(default_ipc_key_dir),
         dry_run,
         below_normal,
     }))
+}
+
+fn parse_nonempty_path(flag: &str, val: Option<String>) -> Result<PathBuf, String> {
+    let v = val.ok_or_else(|| format!("option '{flag}' requires a <path> value"))?;
+    if v.is_empty() {
+        return Err(format!("option '{flag}' path cannot be empty"));
+    }
+    Ok(PathBuf::from(v))
 }
 
 /// Concise CLI help banner for `hpwd.exe`.
@@ -95,6 +98,7 @@ pub fn help_text() -> &'static str {
         "OPTIONS:\n",
         "  --session, --session-id, -s <id>  IPC session ID (Named Pipe / Unix socket)\n",
         "  --data-dir, -d <path>             WAL ProfileStore directory\n",
+        "  --key-dir, -k <path>              IPC session.key handoff directory\n",
         "  --dry-run                         Disable live firewall and system proxy mutations\n",
         "  --below-normal                    Lower process scheduling priority\n",
         "  --version, -V                     Show daemon version and cipher suite\n",

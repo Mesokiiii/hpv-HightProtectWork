@@ -69,9 +69,9 @@
           <div class="quick-row">
             <div>
               <div class="quick-title">Kill Switch</div>
-              <div class="quick-sub">Защита при обрыве</div>
+              <div class="quick-sub" id="sidebarKillSwitchSub">Защита при обрыве</div>
             </div>
-            <button type="button" class="switch on" id="sidebarKillSwitch" role="switch" aria-checked="true" aria-label="Kill Switch"></button>
+            <button type="button" class="switch" id="sidebarKillSwitch" role="switch" aria-checked="false" aria-label="Kill Switch"></button>
           </div>
           <div class="quick-row quick-row-sep">
             <div>
@@ -113,9 +113,27 @@
 
       <div class="content-wrap">
         <section class="view active" id="view-connect">
-          <div class="page-head">
-            <div>
-              <h1 class="headline-md">Подключение</h1>
+          <div class="connect-header">
+            <div class="page-head">
+              <div>
+                <h1 class="headline-md">Подключение</h1>
+              </div>
+            </div>
+
+            <div class="ks-lockdown-banner" id="ksLockdownBanner" role="alert" aria-live="assertive" hidden>
+              <div class="ks-lockdown-body">
+                <div class="ks-lockdown-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="M12 8v4" /><path d="M12 16h.01" /></svg>
+                </div>
+                <div class="ks-lockdown-copy">
+                  <div class="ks-lockdown-title">Kill Switch сработал — интернет заблокирован</div>
+                  <div class="ks-lockdown-desc">VPN-туннель прервался; весь внешний трафик заблокирован для защиты от утечки IP.</div>
+                </div>
+              </div>
+              <div class="ks-lockdown-actions">
+                <button type="button" class="btn-primary btn-compact ks-lockdown-btn-reconnect" id="btn-ks-reconnect">Переподключить</button>
+                <button type="button" class="btn-secondary danger-btn btn-compact ks-lockdown-btn-unlock" id="btn-ks-unlock">Отключить и вернуть интернет</button>
+              </div>
             </div>
           </div>
 
@@ -143,6 +161,7 @@
                     <span>·</span>
                     <span id="currentIp">IP не скрыт</span>
                   </div>
+                  <div class="connect-badges" id="connectBadges" hidden></div>
                 </div>
 
                 <button type="button" class="btn-primary" id="connectBtn">

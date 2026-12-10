@@ -1,47 +1,21 @@
-//! Cross-platform TUN interface polling, IP/DNS config, bypass & split-default routes.
+//! Cross-platform TUN interface IP/DNS config, bypass routes, and split-default routes.
 
 use std::net::Ipv4Addr;
 #[cfg(windows)] use std::os::windows::process::CommandExt;
 #[cfg(any(windows, target_os = "linux"))] use std::process::{Command, Stdio};
-use std::{thread, time::{Duration, Instant}};
-use super::hosts::is_public_ipv4;
+use std::time::Duration;
+
+use super::hosts_ip::is_public_ipv4;
+use super::win_luid::wait_for_tun_interface_luid;
 #[cfg(any(windows, target_os = "linux"))] use crate::os::net::resilience::dns_flush::flush_os_dns_cache;
 #[cfg(windows)] const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 /// Polls until OS exposes TUN interface `ifname` and returns its non-zero interface index.
 pub fn wait_for_tun_interface(ifname: &str, timeout: Duration) -> Result<u32, String> {
-    if ifname.is_empty() || ifname.as_bytes().contains(&0) { return Err("invalid TUN alias".into()); }
-    #[cfg(windows)] let probe = {
-        use core::mem;
-        use super::win_priv::SystemDll;
-        use crate::os::win32::ffi::types::{to_wide_null, LPCWSTR};
-        type AliasToLuid = unsafe extern "system" fn(LPCWSTR, *mut u64) -> u32;
-        type LuidToIndex = unsafe extern "system" fn(*const u64, *mut u32) -> u32;
-        let dll = SystemDll::load("iphlpapi.dll").ok_or("failed to load iphlpapi.dll")?;
-        let s1 = dll.sym(b"ConvertInterfaceAliasToLuid\0").ok_or("ConvertInterfaceAliasToLuid missing")?;
-        let s2 = dll.sym(b"ConvertInterfaceLuidToIndex\0").ok_or("ConvertInterfaceLuidToIndex missing")?;
-        let (to_luid, to_idx): (AliasToLuid, LuidToIndex) = unsafe { (mem::transmute_copy(&s1), mem::transmute_copy(&s2)) };
-        let wide = to_wide_null(ifname);
-        move || -> Option<u32> {
-            let (_keep, mut luid, mut idx) = (&dll, 0u64, 0u32);
-            let ok = unsafe { to_luid(wide.as_ptr(), &mut luid) } == 0 && unsafe { to_idx(&luid, &mut idx) } == 0;
-            (ok && idx != 0).then_some(idx)
-        }
-    };
-    #[cfg(not(windows))] let probe = {
-        let path = format!("/sys/class/net/{ifname}/ifindex");
-        move || std::fs::read_to_string(&path).ok()?.trim().parse::<u32>().ok().filter(|&i| i != 0)
-    };
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(idx) = probe() { return Ok(idx); }
-        if Instant::now() >= deadline { return Err(format!("TUN '{ifname}' wait timed out")); }
-        thread::sleep(POLL_INTERVAL);
-    }
+    wait_for_tun_interface_luid(ifname, timeout).map(|(idx, _)| idx)
 }
 
-/// Assigns static IPv4, MTU, metric, and DNS servers to the TUN interface.
+/// Assigns static IPv4, MTU, metric, and DNS servers to the TUN interface (legacy/Linux path).
 pub fn configure_tun_interface(ifname: &str, ipv4: &str, mask: &str, dns: &[&str], mtu: u16, metric: u32) -> Result<(), String> {
     #[cfg(windows)] {
         let (netsh, nk) = (sys32_bin("netsh.exe"), format!("name={ifname}"));
@@ -65,6 +39,9 @@ pub fn configure_tun_interface(ifname: &str, ipv4: &str, mask: &str, dns: &[&str
 
 /// Installs `/32` host bypass routes for public server IPv4s via the physical uplink gateway.
 pub fn add_bypass_routes(ips: &[Ipv4Addr], gw: [u8; 4], uplink_if: u32) -> Result<Vec<Ipv4Addr>, String> {
+    if gw == [0, 0, 0, 0] {
+        return Err("missing valid physical uplink gateway (0.0.0.0 on-link rejected)".into());
+    }
     let gw_s = Ipv4Addr::from(gw).to_string();
     let mut added = Vec::new();
     for &ip in ips {
@@ -73,7 +50,6 @@ pub fn add_bypass_routes(ips: &[Ipv4Addr], gw: [u8; 4], uplink_if: u32) -> Resul
         #[cfg(windows)] win_route_upsert(&ip_s, "255.255.255.255", &gw_s, "1", &uplink_if.to_string())?;
         #[cfg(target_os = "linux")] {
             let _ = uplink_if;
-            if gw == [0, 0, 0, 0] { return Err("missing valid Linux uplink gateway".into()); }
             run_cmd("ip", &["route", "replace", &format!("{ip_s}/32"), "via", &gw_s])?;
         }
         #[cfg(not(any(windows, target_os = "linux")))] { let _ = (&ip_s, &gw_s, uplink_if); return Err("unsupported platform".into()); }

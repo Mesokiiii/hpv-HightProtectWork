@@ -4,6 +4,7 @@ use crate::protocol::SubscriptionMeta;
 use crate::storage::format::record::kind;
 use crate::storage::store::profiles::ProfileStore;
 use crate::storage::store::settings::AppSettings;
+use crate::storage::store::settings_v2::AppSettingsV2;
 use crate::storage::store::sub_codec::{encode_subscription, SubscriptionEntry};
 use crate::storage::StorageError;
 
@@ -56,6 +57,33 @@ impl ProfileStore {
         let payload = settings.encode()?;
         self.wal.append(kind::SETTINGS, &payload)?;
         self.settings = settings;
+        Ok(())
+    }
+
+    /// Returns the persisted companion [`AppSettingsV2`] if present in the WAL.
+    #[inline]
+    pub fn settings_v2(&self) -> Option<&AppSettingsV2> {
+        self.settings_v2.as_ref()
+    }
+
+    /// Returns `true` iff a `kind::SETTINGS_V2` record has been persisted/replayed in this WAL.
+    #[inline]
+    pub fn has_settings_v2(&self) -> bool {
+        self.settings_v2.is_some()
+    }
+
+    /// Returns persisted [`AppSettingsV2`] (with `v2_persisted == true`) or defaults (`false`).
+    #[inline]
+    pub fn settings_v2_or_default(&self) -> AppSettingsV2 {
+        self.settings_v2.clone().unwrap_or_default()
+    }
+
+    /// Persists companion [`AppSettingsV2`] under `kind::SETTINGS_V2` (100% V1 WAL-compatible).
+    pub fn save_settings_v2(&mut self, mut settings: AppSettingsV2) -> Result<(), StorageError> {
+        let payload = settings.encode()?;
+        self.wal.append(kind::SETTINGS_V2, &payload)?;
+        settings.v2_persisted = true;
+        self.settings_v2 = Some(settings);
         Ok(())
     }
 }

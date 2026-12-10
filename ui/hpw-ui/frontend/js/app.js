@@ -14,6 +14,7 @@ import {
   MODE_LABEL,
   connectError,
   getActiveSub,
+  getKillSwitchMeta,
   getSelectedServer,
   isExpired,
   isExportBlocked,
@@ -187,13 +188,13 @@ function applySandboxedThemeLink(forceReload = false) {
 }
 
 let toastTimer = null;
-function showToast(text) {
+function showToast(text, durationMs = 2600) {
   const toast = $('#toast');
   if (!toast || !text) return;
   toast.textContent = String(text);
   toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), durationMs);
 }
 
 function openModal(id) {
@@ -270,8 +271,22 @@ function syncSidebar() {
     ks.classList.toggle('on', Boolean(S.killSwitch));
     ks.setAttribute('aria-checked', String(Boolean(S.killSwitch)));
   }
+  const ksMeta = getKillSwitchMeta();
+  const ksSub = $('#sidebarKillSwitchSub');
+  if (ksSub) {
+    ksSub.textContent = ksMeta.state === 'off' ? 'Защита при обрыве' : ksMeta.label;
+    ksSub.classList.remove('ks-sub--ok', 'ks-sub--warn', 'ks-sub--danger');
+    if (ksMeta.tone === 'ok') ksSub.classList.add('ks-sub--ok');
+    else if (ksMeta.tone === 'warn') ksSub.classList.add('ks-sub--warn');
+    else if (ksMeta.tone === 'danger') ksSub.classList.add('ks-sub--danger');
+  }
+  const settingsKs = $('#settingsKillSwitchStatus');
+  if (settingsKs) {
+    settingsKs.textContent = ksMeta.label;
+    settingsKs.className = `ks-status ks-status--${ksMeta.tone}`;
+  }
   const protoLbl = $('#sidebarProtocolLabel');
-  if (protoLbl) protoLbl.textContent = MODE_LABEL[S.mode] || 'TUN';
+  if (protoLbl) protoLbl.textContent = MODE_LABEL[S.mode] || 'Системный прокси';
 
   $$('.mode-switch [data-mode]').forEach((b) => {
     const on = b.dataset.mode === S.mode;
@@ -407,6 +422,7 @@ async function pollTelemetry() {
   try {
     const prevOnline = state.daemonOnline;
     const prevConnected = state.status === 'connected';
+    const prevLockdown = state.killSwitchLockdown;
     const dash = await invokeCmd('get_dashboard_state');
     if (gen !== connectGen || state.status === 'connecting' || switchingServer) return;
     if (dash) {
@@ -415,6 +431,9 @@ async function pollTelemetry() {
       renderConnectCard();
       syncSidebar();
       renderPendingImport();
+      if (!prevLockdown && state.killSwitchLockdown) {
+        showToast('Kill Switch сработал — интернет заблокирован', 5000);
+      }
       if (prevOnline !== state.daemonOnline || prevConnected !== (state.status === 'connected')) {
         renderSubscriptionsUI(connectHandlers);
       }
@@ -451,6 +470,8 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
       const timerEl = $('#sessionTimer');
       if (timerEl) timerEl.textContent = '00:00:00';
       state.status = 'error';
+      state.connected = false;
+      state.tunMode = false;
       state.activeMode = null;
       state.error = err;
       renderConnectCard();
@@ -484,7 +505,10 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
       throw new Error(res.message || 'Не удалось подключиться');
     }
     state.status = 'connected';
+    state.connected = true;
+    state.tunMode = state.settings.mode === 'tun';
     state.activeMode = state.settings.mode;
+    state.killSwitchLockdown = false;
     state.error = '';
     if (!switching) state.connectedSeconds = 0;
     ensureSessionTimer();
@@ -504,46 +528,65 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
     if (gen !== connectGen) return;
     const rawMsg = !e ? '' : typeof e === 'string' ? e : e.message || String(e);
     if (state.settings.mode === 'tun' && rawMsg.includes('TUN_NEEDS_ADMIN')) {
+      let elevCancelled = false;
       if (!retriedAdmin) {
-        showToast('Нужны права администратора для режима TUN — подтвердите запрос Windows…');
+        showToast('Нужны права администратора для режима TUN — подтвердите запрос Windows…', 4200);
         try {
           await invokeCmd('elevate_daemon_for_tun');
           if (gen !== connectGen) return;
           return await startConnect({ switching, prevServerId, retriedAdmin: true });
         } catch {
           if (gen !== connectGen) return;
+          elevCancelled = true;
         }
       }
-      const adminMsg = 'Для режима TUN (Telegram, Discord, игры) нужны права администратора. Режим возвращён на «Прокси»';
-      state.settings.mode = 'proxy';
-      await persistSettings();
+      const dash = await invokeCmd('get_dashboard_state').catch(() => null);
       if (gen !== connectGen) return;
-      if (switching) {
-        const dash = await invokeCmd('get_dashboard_state').catch(() => null);
-        if (gen !== connectGen) return;
-        if (dash && dash.connected) {
-          syncFromBackend(dash, null, null, null);
-          state.selectedServerId = prevServerId || dash.active_profile || state.selectedServerId;
-          state.status = 'connected';
-          state.error = '';
-          ensureSessionTimer();
-          renderConnectCard();
-          renderSubscriptionsUI(connectHandlers);
-          renderSettings({ themePref, accentPref });
-          syncSidebar();
-          showToast(adminMsg);
-          return;
+      if (dash && dash.connected) {
+        syncFromBackend(dash, null, null, null);
+        const liveMode = dash.tun_mode ? 'tun' : 'proxy';
+        if (state.settings.mode !== liveMode) {
+          state.settings.mode = liveMode;
+          await persistSettings();
+          if (gen !== connectGen) return;
         }
+        state.selectedServerId = prevServerId || dash.active_profile || state.selectedServerId;
+        state.status = 'connected';
+        state.connected = true;
+        state.tunMode = Boolean(dash.tun_mode);
+        state.error = '';
+        ensureSessionTimer();
+        renderConnectCard();
+        renderSubscriptionsUI(connectHandlers);
+        renderSettings({ themePref, accentPref });
+        syncSidebar();
+        showToast(
+          elevCancelled
+            ? 'Запрос прав администратора отменён — остались в режиме «Системный прокси»'
+            : 'Для режима TUN нужны права администратора — остались в режиме «Системный прокси»',
+          4200
+        );
+        return;
       }
+      if (dash) syncFromBackend(dash, null, null, null);
+      const adminErr =
+        'Для режима TUN (Telegram, Discord, игры) нужны права администратора. Подтвердите запрос UAC или переключитесь на «Прокси»';
       state.status = 'error';
+      state.connected = false;
+      state.tunMode = false;
       state.activeMode = null;
-      state.error = adminMsg;
+      state.error = adminErr;
       stopSessionTimer();
       renderConnectCard();
       renderSubscriptionsUI(connectHandlers);
       renderSettings({ themePref, accentPref });
       syncSidebar();
-      showToast(adminMsg);
+      showToast(
+        elevCancelled
+          ? 'Запрос UAC отменён — для режима TUN нужны права администратора'
+          : 'Для режима TUN нужны права администратора',
+        4200
+      );
       return;
     }
     if (switching) {
@@ -553,6 +596,8 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
         syncFromBackend(dash, null, null, null);
         state.selectedServerId = prevServerId || dash.active_profile || state.selectedServerId;
         state.status = 'connected';
+        state.connected = true;
+        state.tunMode = Boolean(dash.tun_mode);
         state.error = '';
         ensureSessionTimer();
         renderConnectCard();
@@ -563,6 +608,8 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
       }
     }
     state.status = 'error';
+    state.connected = false;
+    state.tunMode = false;
     state.activeMode = null;
     state.error = errText(e);
     stopSessionTimer();
@@ -576,6 +623,7 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
 
 async function disconnect(silent = false) {
   const gen = ++connectGen;
+  const wasLockdown = state.killSwitchLockdown;
   switchingServer = false;
   stopSessionTimer();
   try {
@@ -586,7 +634,10 @@ async function disconnect(silent = false) {
   }
   if (gen !== connectGen) return;
   state.status = 'disconnected';
+  state.connected = false;
+  state.tunMode = false;
   state.activeMode = null;
+  state.killSwitchLockdown = false;
   state.error = '';
   state.connectedSeconds = 0;
   const timerEl = $('#sessionTimer');
@@ -596,7 +647,9 @@ async function disconnect(silent = false) {
   if (dash) syncFromBackend(dash, null, null, null);
   renderConnectCard();
   syncSidebar();
-  if (!silent) showToast('Соединение завершено');
+  if (!silent) {
+    showToast(wasLockdown ? 'Kill Switch снят — интернет восстановлен' : 'Соединение завершено');
+  }
 }
 
 function selectServer(srvId) {
@@ -863,6 +916,14 @@ async function setSetting(key, val) {
   if (key === 'killSwitch') {
     try {
       const res = await invokeCmd('set_kill_switch', { enabled: Boolean(val) });
+      state.killSwitchDesired = Boolean(val);
+      if (!val) {
+        state.killSwitchLockdown = false;
+        state.killSwitchArmed = false;
+        state.killSwitchState = 'off';
+      } else if (!state.killSwitchLockdown) {
+        state.killSwitchState = state.killSwitchArmed ? 'armed' : 'standby';
+      }
       showToast(res?.message || (val ? 'Kill Switch включён' : 'Kill Switch выключен'));
     } catch (e) {
       state.settings[key] = prev;
@@ -884,6 +945,11 @@ async function setSetting(key, val) {
     renderConnectCard();
     syncSidebar();
     return;
+  }
+
+  if (key === 'killSwitch') {
+    const dash = await invokeCmd('get_dashboard_state').catch(() => null);
+    if (dash) syncFromBackend(dash, null, null, null);
   }
 
   if (key === 'mode' || key === 'routingPreset') {
@@ -921,7 +987,7 @@ async function saveRouteRules(silent = false) {
 function formatPqReport(pq) {
   const mark = (ok) => (ok ? 'OK ✓' : 'не проверено');
   return [
-    `Текущая версия:  ${pq.current_version || '0.1.0'}`,
+    `Текущая версия:  ${pq.current_version || '0.2.0'}`,
     `Новая версия:    ${pq.latest_version || '—'}`,
     `Статус:          ${pq.status_message || '—'}`,
     '',
@@ -1080,6 +1146,8 @@ async function runSettingsAction(act, id) {
               state.settings = { ...DEFAULT_SETTINGS, rules: state.rules };
             }
             applySandboxedThemeLink(true);
+            const dash = await invokeCmd('get_dashboard_state').catch(() => null);
+            if (dash) syncFromBackend(dash, null, null, null);
             renderAll();
             showToast('Настройки сброшены');
           } catch (e) {
@@ -1283,6 +1351,13 @@ function bindEvents() {
       b.addEventListener('blur', hide);
     });
   })();
+
+  $('#btn-ks-reconnect')?.addEventListener('click', () => {
+    startConnect();
+  });
+  $('#btn-ks-unlock')?.addEventListener('click', () => {
+    disconnect();
+  });
 
   $('#connectBtn')?.addEventListener('click', () => {
     const sub = getActiveSub();

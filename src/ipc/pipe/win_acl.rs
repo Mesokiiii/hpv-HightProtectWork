@@ -39,11 +39,13 @@ pub fn format_pipe_name(session_id: &str) -> Result<String, IpcError> {
 }
 
 /// Builds a strict per-session protected SDDL string granting access ONLY to
-/// `LocalSystem` (`SY`) and the current process user SID (`D:P`).
+/// `LocalSystem` (`SY`) and the current process user SID (`D:P`), plus a Medium
+/// Mandatory Integrity Control SACL (`S:(ML;;NW;;;ME)`) so Medium-IL UI/tray
+/// processes can reach High-IL daemon pipes/keys while Low-IL/AppContainer are blocked.
 #[cfg(windows)]
 pub fn build_per_session_sddl() -> Result<String, IpcError> {
     let sid = current_user_sid_string()?;
-    Ok(format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})"))
+    Ok(format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})S:(ML;;NW;;;ME)"))
 }
 
 /// Constructs a Win32 [`SecurityDescriptor`] from [`build_per_session_sddl`].

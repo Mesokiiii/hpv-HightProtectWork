@@ -16,6 +16,7 @@ import {
   SORT_LABEL,
   expiredReason,
   getActiveSub,
+  getKillSwitchMeta,
   getSelectedServer,
   isEndpointsHidden,
   isExpired,
@@ -56,15 +57,21 @@ export function renderInfo() {
   const sub = getActiveSub();
 
   const protoEl = $('#infoProtocol');
-  if (protoEl) protoEl.textContent = MODE_LABEL[S.mode] || 'TUN';
+  if (protoEl) {
+    const effectiveMode = state.connected ? (state.tunMode ? 'tun' : 'proxy') : S.mode;
+    protoEl.textContent = MODE_LABEL[effectiveMode] || 'Системный прокси';
+  }
 
   const dnsEl = $('#infoDns');
   if (dnsEl) dnsEl.textContent = PRESET_LABEL[S.routingPreset] || S.routingPreset || 'RU напрямую';
 
   const killEl = $('#infoKill');
   if (killEl) {
-    killEl.textContent = S.killSwitch ? 'Включён' : 'Выключен';
-    killEl.classList.toggle('on', Boolean(S.killSwitch));
+    const ks = getKillSwitchMeta();
+    killEl.textContent = ks.label;
+    killEl.classList.toggle('on', ks.state === 'armed');
+    killEl.classList.toggle('warn', ks.state === 'standby');
+    killEl.classList.toggle('danger', ks.state === 'lockdown');
   }
 
   const bypassEl = $('#infoBypass');
@@ -134,19 +141,34 @@ export function renderConnectCard() {
   const cityEl = $('#currentCity');
   const pingEl = $('#currentPing');
   const ipEl = $('#currentIp');
+  const badgesEl = $('#connectBadges');
   const timerEl = $('#sessionTimer');
+  const ksBanner = $('#ksLockdownBanner');
 
   const sub = getActiveSub();
   const srv = getSelectedServer();
   renderInfo();
+
+  if (ksBanner) {
+    ksBanner.hidden = state.killSwitchLockdown !== true;
+  }
 
   if (timerEl) {
     timerEl.textContent = formatTimer(state.status === 'connected' ? state.connectedSeconds : 0);
   }
   if (!card || !btn || !statusText) return;
 
-  card.classList.remove('is-connecting', 'is-connected', 'is-error');
+  card.classList.remove('is-connecting', 'is-connected', 'is-error', 'is-lockdown', 'is-proxy-mode');
+  if (ipEl) ipEl.classList.remove('is-proxy-note', 'is-tun-ok');
+  if (badgesEl) {
+    clear(badgesEl);
+    badgesEl.hidden = true;
+  }
   btn.disabled = false;
+
+  if (state.killSwitchLockdown) {
+    card.classList.add('is-lockdown');
+  }
 
   if (!srv) {
     clear(isoSlot);
@@ -155,8 +177,9 @@ export function renderConnectCard() {
     }
     if (cityEl) cityEl.textContent = 'Добавьте ссылку на подписку';
     if (pingEl) pingEl.textContent = '';
-    if (ipEl) ipEl.textContent = '';
-    statusText.textContent = 'Не подключено';
+    if (ipEl) ipEl.textContent = state.killSwitchLockdown ? 'Трафик заблокирован Kill Switch' : '';
+    statusText.textContent = state.killSwitchLockdown ? 'Kill Switch · Блокировка' : 'Не подключено';
+    if (state.killSwitchLockdown) card.classList.add('is-error');
     btn.className = 'btn-primary';
     btn.textContent = 'Добавить подписку';
     return;
@@ -182,7 +205,7 @@ export function renderConnectCard() {
 
   if (state.status === 'error') {
     card.classList.add('is-error');
-    statusText.textContent = 'Ошибка подключения';
+    statusText.textContent = state.killSwitchLockdown ? 'Kill Switch · Блокировка' : 'Ошибка подключения';
     if (ipEl) ipEl.textContent = state.error || 'Не удалось установить соединение';
     btn.className = 'btn-primary';
     if (isExpired(sub) && sub.renewUrl) {
@@ -193,10 +216,18 @@ export function renderConnectCard() {
       btn.textContent = 'Повторить';
     }
   } else if (state.status === 'disconnected') {
-    statusText.textContent = 'Не подключено';
-    if (ipEl) ipEl.textContent = needsDeviceBind ? 'Нажмите кнопку ниже, чтобы загрузить серверы' : 'IP не скрыт';
-    btn.className = 'btn-primary';
-    btn.textContent = needsDeviceBind ? 'Подтвердить устройство' : 'Подключиться';
+    if (state.killSwitchLockdown) {
+      card.classList.add('is-error');
+      statusText.textContent = 'Kill Switch · Блокировка';
+      if (ipEl) ipEl.textContent = 'Трафик заблокирован после обрыва VPN';
+      btn.className = 'btn-primary';
+      btn.textContent = 'Переподключить';
+    } else {
+      statusText.textContent = 'Не подключено';
+      if (ipEl) ipEl.textContent = needsDeviceBind ? 'Нажмите кнопку ниже, чтобы загрузить серверы' : 'IP не скрыт';
+      btn.className = 'btn-primary';
+      btn.textContent = needsDeviceBind ? 'Подтвердить устройство' : 'Подключиться';
+    }
   } else if (state.status === 'connecting') {
     card.classList.add('is-connecting');
     statusText.textContent = 'Подключение…';
@@ -205,9 +236,35 @@ export function renderConnectCard() {
     btn.textContent = 'Отменить';
   } else {
     card.classList.add('is-connected');
-    const liveMode = state.activeMode || state.settings.mode;
-    statusText.textContent = `Подключено · ${srv.proto} · ${MODE_LABEL[liveMode] || 'Системный прокси'}`;
-    if (ipEl) ipEl.textContent = 'Соединение защищено';
+    const isTun = state.connected ? Boolean(state.tunMode) : (state.activeMode || state.settings.mode) === 'tun';
+    const badges = [];
+    if (!isTun) {
+      card.classList.add('is-proxy-mode');
+      statusText.textContent = `Подключено · ${srv.proto} · Системный прокси`;
+      if (ipEl) {
+        ipEl.textContent = 'Системный прокси: только браузеры. Для Telegram Desktop и всех приложений выберите TUN';
+        ipEl.classList.add('is-proxy-note');
+      }
+      badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Только браузеры (Прокси)'));
+      if (state.killSwitchState === 'standby') {
+        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Kill Switch: ожидание TUN'));
+      }
+    } else {
+      statusText.textContent = `Подключено · ${srv.proto} · TUN`;
+      if (ipEl) {
+        ipEl.textContent = 'Весь трафик защищён (TUN)';
+        ipEl.classList.add('is-tun-ok');
+      }
+      if (state.killSwitchArmed) {
+        badges.push(el('span', { class: 'connect-badge connect-badge--ok' }, 'Kill Switch активен'));
+      } else if (state.killSwitchState === 'standby') {
+        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Kill Switch: ожидание TUN'));
+      }
+    }
+    if (badgesEl && badges.length) {
+      for (const b of badges) badgesEl.appendChild(b);
+      badgesEl.hidden = false;
+    }
     btn.className = 'btn-secondary';
     btn.textContent = 'Отключиться';
   }

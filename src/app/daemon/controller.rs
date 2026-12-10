@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use crate::app::daemon::{ab_switch::SwitchEngine, stats::EngineTelemetry, tun_gateway::TunGateway};
+use crate::app::daemon::{ab_switch::SwitchEngine, kill_switch::DaemonKillSwitch, stats::EngineTelemetry, tun_gateway::TunGateway};
 use crate::app::ui::dashboard::{ConnectionPhase, DashboardState, PQ_CIPHER_SUITE};
 use crate::ipc::commands::{CommandHandler, IpcCommand, IpcResponse};
 use crate::os::net::proxy::{ProxyGuard, ProxySnapshot};
-use crate::os::net::wfp::KillSwitch;
 use crate::protocol::{parse_proxy_uri, ServerProfile};
 use crate::routing::{RouteAction, RoutingEngine};
 use crate::storage::ProfileStore;
@@ -34,13 +33,10 @@ impl LazyRouter {
 
 impl Deref for LazyRouter {
     type Target = RoutingEngine;
-    #[inline]
-    fn deref(&self) -> &RoutingEngine { self.0.get_or_init(Self::init_default) }
+    #[inline] fn deref(&self) -> &RoutingEngine { self.0.get_or_init(Self::init_default) }
 }
-
 impl DerefMut for LazyRouter {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut RoutingEngine {
+    #[inline] fn deref_mut(&mut self) -> &mut RoutingEngine {
         if self.0.get().is_none() { let _ = self.0.set(Self::init_default()); }
         match self.0.get_mut() { Some(r) => r, None => unreachable!() }
     }
@@ -56,7 +52,7 @@ pub struct DaemonController {
     pub(super) active_profile: Option<String>,
     pub(super) profiles: ProfileStore,
     pub(super) router: LazyRouter,
-    pub(super) kill_switch: KillSwitch,
+    pub(super) ks: DaemonKillSwitch,
     pub(super) proxy_guard: ProxyGuard,
     pub(super) system_proxy_addr: Option<String>,
     pub(super) last_message: String,
@@ -69,12 +65,12 @@ pub struct DaemonController {
 impl DaemonController {
     /// Creates a controller backed by `ProfileStore` (zero eager router/message heap allocation).
     pub fn new_with_store(profiles: ProfileStore, dry_run: bool) -> Self {
-        let kill_switch = if dry_run { KillSwitch::new_dry_run() } else { KillSwitch::new_live() };
+        let ks = DaemonKillSwitch::new(profiles.settings().kill_switch, dry_run);
         let proxy_guard = if dry_run { ProxyGuard::new_dry_run(ProxySnapshot::direct()) } else { ProxyGuard::new() };
         Self {
             telemetry: Arc::new(EngineTelemetry::new()), started_at: Instant::now(),
             data_dir: None, switcher: SwitchEngine::new(), tun_gateway: TunGateway::new(),
-            active_profile: None, profiles, router: LazyRouter::new(), kill_switch, proxy_guard,
+            active_profile: None, profiles, router: LazyRouter::new(), ks, proxy_guard,
             system_proxy_addr: None, last_message: String::new(), active_theme: String::new(),
             dry_run, tun_mode: false, shutdown_requested: false,
         }
@@ -106,9 +102,13 @@ impl DaemonController {
             return Ok(String::from("Disconnected"));
         }
         let target_id = self.active_profile.clone()
+            .or_else(|| self.ks.last_profile().map(str::to_owned))
             .or_else(|| self.profiles.list_profiles().first().map(|p| p.id.clone()))
             .unwrap_or_else(|| String::from("default-pq"));
-        match self.handle(IpcCommand::Connect { profile_id: target_id.clone(), tun_mode: false }) {
+        let tun_mode = self.data_dir.as_deref()
+            .and_then(|d| ProfileStore::open(d.join("profiles.wal")).ok())
+            .map_or(self.profiles.settings().tun_mode, |s| s.settings().tun_mode);
+        match self.handle(IpcCommand::Connect { profile_id: target_id.clone(), tun_mode }) {
             IpcResponse::Ok { message } => Ok(message),
             IpcResponse::Error { message, .. } => Err(message),
             _ => Ok(fmt_connected(&target_id)),
@@ -124,7 +124,7 @@ impl DaemonController {
             active_profile: self.active_profile.as_deref().unwrap_or("none").to_owned(),
             cipher_suite: PQ_CIPHER_SUITE, epoch: snap.epoch, rtt_ms: snap.rtt_ms,
             tx_bytes: snap.tx_bytes, rx_bytes: snap.rx_bytes,
-            kill_switch_armed: self.kill_switch.is_armed(),
+            kill_switch_armed: self.ks.is_armed(),
             system_proxy_active: self.proxy_guard.is_active(),
             profile_count: self.profiles.counts().0, last_message,
         }
@@ -138,11 +138,7 @@ impl DaemonController {
     #[inline] pub fn telemetry(&self) -> &Arc<EngineTelemetry> { &self.telemetry }
 }
 
-#[cold] #[inline(never)]
-fn err_create_dir(d: &Path, e: &dyn fmt::Display) -> String { format!("failed to create data dir {}: {e}", d.display()) }
-#[cold] #[inline(never)]
-fn fmt_err(p: &str, e: &dyn fmt::Display) -> String { if p.is_empty() { e.to_string() } else { format!("{p}: {e}") } }
-#[cold] #[inline(never)]
-fn fmt_imported(name: &str, id: &str) -> String { format!("Imported profile {name} ({id})") }
-#[cold] #[inline(never)]
-fn fmt_connected(target_id: &str) -> String { format!("Connected: {target_id}") }
+#[cold] #[inline(never)] fn err_create_dir(d: &Path, e: &dyn fmt::Display) -> String { format!("failed to create data dir {}: {e}", d.display()) }
+#[cold] #[inline(never)] fn fmt_err(p: &str, e: &dyn fmt::Display) -> String { if p.is_empty() { e.to_string() } else { format!("{p}: {e}") } }
+#[cold] #[inline(never)] fn fmt_imported(name: &str, id: &str) -> String { format!("Imported profile {name} ({id})") }
+#[cold] #[inline(never)] fn fmt_connected(target_id: &str) -> String { format!("Connected: {target_id}") }

@@ -21,6 +21,16 @@ pub union FWP_VALUE0_UNION {
     pub ptr: LPVOID,
 }
 
+impl FWP_VALUE0_UNION {
+    /// Zero-initializes all union bytes before setting `uint8` (no uninitialized FFI padding).
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        let mut u = Self { ptr: ptr::null_mut() };
+        u.uint8 = v;
+        u
+    }
+}
+
 /// `FWP_VALUE0` typed filter weight or option value.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -37,7 +47,7 @@ impl FWP_VALUE0 {
 
     #[inline]
     pub const fn uint8(v: u8) -> Self {
-        Self { r#type: FWP_UINT8, value: FWP_VALUE0_UNION { uint8: v } }
+        Self { r#type: FWP_UINT8, value: FWP_VALUE0_UNION::from_u8(v) }
     }
 }
 
@@ -49,9 +59,21 @@ pub union FWP_CONDITION_VALUE0_UNION {
     pub uint16: u16,
     pub uint32: u32,
     pub uint64: *mut u64,
+    pub byteBlob: *mut FWP_BYTE_BLOB,
     pub v4AddrMask: *mut FWP_V4_ADDR_AND_MASK,
     pub v6AddrMask: *mut FWP_V6_ADDR_AND_MASK,
     pub ptr: LPVOID,
+}
+
+impl FWP_CONDITION_VALUE0_UNION {
+    #[inline]
+    pub const fn zeroed() -> Self { Self { ptr: ptr::null_mut() } }
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self { let mut u = Self::zeroed(); u.uint8 = v; u }
+    #[inline]
+    pub const fn from_u16(v: u16) -> Self { let mut u = Self::zeroed(); u.uint16 = v; u }
+    #[inline]
+    pub const fn from_u32(v: u32) -> Self { let mut u = Self::zeroed(); u.uint32 = v; u }
 }
 
 /// `FWP_CONDITION_VALUE0` match operand.

@@ -2,20 +2,21 @@
 //!
 //! Imports strictly headless modules (zero GUI/windowing/tray/GDI references), enforces
 //! exact sibling binary allowlists, atomic `session.key` handoff, bounded concurrent
-//! burst RPC workers (<= 4), and automatic OS working-set trimming when idle.
+//! burst RPC workers (<= 4), liveness watchdog, and automatic OS working-set trimming.
 
 mod args;
 #[cfg(test)]
 mod tests;
+mod watchdog;
 
 use std::process::ExitCode;
 #[cfg(any(windows, target_os = "linux"))]
 use {
     core::sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    new_hpw::ipc::wire::default_ipc_key_dir,
     new_hpw::ipc::IpcError,
     new_hpw::os::net::resilience::signals::is_shutdown_signaled,
     std::io::{self, Read, Write},
+    std::path::Path,
     std::sync::{Arc, Mutex},
 };
 
@@ -38,7 +39,7 @@ fn main() -> ExitCode {
 fn run_daemon(cfg: DaemonConfig) -> ExitCode {
     let _ = install_signal_handlers();
     if cfg.below_normal { let _ = set_below_normal_priority(); }
-    let DaemonConfig { session_id, data_dir, dry_run, .. } = cfg;
+    let DaemonConfig { session_id, data_dir, key_dir, dry_run, .. } = cfg;
     let ctrl = match DaemonController::open(&data_dir, dry_run) {
         Ok(c) => c, Err(e) => { eprintln!("[hpwd] startup failed: {e}"); return ExitCode::FAILURE; }
     };
@@ -46,11 +47,11 @@ fn run_daemon(cfg: DaemonConfig) -> ExitCode {
     let svc = match DaemonService::new(ctrl, session_id) {
         Ok(s) => s, Err(e) => { eprintln!("[hpwd] CSPRNG init failed: {e}"); return ExitCode::FAILURE; }
     };
-    #[cfg(windows)] let res = run_headless_pipe_loop(svc, dry_run);
-    #[cfg(target_os = "linux")] let res = run_headless_unix_loop(svc, dry_run);
+    #[cfg(windows)] let res = run_headless_pipe_loop(svc, &key_dir, dry_run);
+    #[cfg(target_os = "linux")] let res = run_headless_unix_loop(svc, &key_dir, dry_run);
     #[cfg(all(not(windows), not(target_os = "linux")))]
     let res: Result<(), String> = {
-        let _ = (svc, dry_run);
+        let _ = (svc, key_dir, dry_run);
         let _ = trim_working_set();
         Err("authenticated IPC transport requires Windows or Linux".into())
     };
@@ -61,7 +62,7 @@ fn run_daemon(cfg: DaemonConfig) -> ExitCode {
 }
 
 #[cfg(windows)]
-fn run_headless_pipe_loop(svc: DaemonService, dry_run: bool) -> Result<(), String> {
+fn run_headless_pipe_loop(svc: DaemonService, key_dir: &Path, dry_run: bool) -> Result<(), String> {
     use new_hpw::app::daemon::service::MAX_IPC_WORKERS;
     use new_hpw::ipc::pipe::path_policy::DEFAULT_WIN_PEERS;
     use new_hpw::ipc::pipe::{AllowedPeerPolicy, IpcClient, NamedPipeServer, PipeServerConfig};
@@ -73,7 +74,7 @@ fn run_headless_pipe_loop(svc: DaemonService, dry_run: bool) -> Result<(), Strin
     cfg.in_buffer_bytes = 16_384;
     cfg.out_buffer_bytes = 16_384;
     let mut server = NamedPipeServer::bind(cfg).map_err(|e| format!("named pipe bind failed: {e}"))?;
-    let _key_file = svc.write_session_key(&default_ipc_key_dir()).map_err(|e| format!("session key write failed: {e}"))?;
+    let _key_file = svc.write_session_key(key_dir).map_err(|e| format!("session key write failed: {e}"))?;
     println!("[hpwd] listening on {} (dry_run={}, KMAC256+exact-peer)", server.pipe_name(), dry_run);
     let _ = io::stdout().flush();
     run_accept_loop(
@@ -84,7 +85,7 @@ fn run_headless_pipe_loop(svc: DaemonService, dry_run: bool) -> Result<(), Strin
 }
 
 #[cfg(target_os = "linux")]
-fn run_headless_unix_loop(svc: DaemonService, dry_run: bool) -> Result<(), String> {
+fn run_headless_unix_loop(svc: DaemonService, key_dir: &Path, dry_run: bool) -> Result<(), String> {
     use std::os::unix::net::UnixStream;
     use new_hpw::ipc::unix::peer_cred::DEFAULT_LINUX_PEERS;
     use new_hpw::ipc::unix::{UnixIpcConfig, UnixIpcServer, UnixPeerPolicy};
@@ -93,7 +94,7 @@ fn run_headless_unix_loop(svc: DaemonService, dry_run: bool) -> Result<(), Strin
     let policy = UnixPeerPolicy::exact_siblings(DEFAULT_LINUX_PEERS).map_err(|e| format!("unix peer policy init failed: {e}"))?;
     let cfg = UnixIpcConfig::new(svc.session_id(), policy).map_err(|e| format!("unix ipc config failed: {e}"))?;
     let server = UnixIpcServer::bind(cfg).map_err(|e| format!("unix socket bind failed: {e}"))?;
-    let _key_file = svc.write_session_key(&default_ipc_key_dir()).map_err(|e| format!("session key write failed: {e}"))?;
+    let _key_file = svc.write_session_key(key_dir).map_err(|e| format!("session key write failed: {e}"))?;
     let sock = server.socket_path().to_path_buf();
     let _ = disable_core_dumps();
     println!("[hpwd] listening on {} (dry_run={}, KMAC256+SO_PEERCRED exact-peer)", sock.display(), dry_run);
@@ -117,6 +118,7 @@ fn run_accept_loop<S: Read + Write + Send + 'static, A: FnMut() -> Result<(S, u3
         Arc::new(Mutex::new(svc)), Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)), Arc::new(wake),
     );
+    let _watchdog = crate::watchdog::WatchdogGuard::spawn(Arc::clone(&shared));
     let _ = trim_working_set();
     while !shutdown.load(Ordering::Acquire) && !is_shutdown_signaled() {
         match accept() {

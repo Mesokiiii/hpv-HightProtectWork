@@ -1,11 +1,12 @@
 //! Programmatic multi-outbound Xray balancer config generator.
 
 use crate::protocol::ServerProfile;
-use crate::routing::RouteAction;
 use crate::storage::config_gen::json_fmt::{push_kv_bool, push_kv_str, push_kv_str_array, push_kv_u64, sanitize_field};
-use crate::storage::config_gen::xray_json::{append_inbounds, collect_rules_for_action, validate_loglevel, PRIVATE_LAN_RULE};
+use crate::storage::config_gen::xray_json::{append_inbounds, validate_loglevel, PRIVATE_LAN_RULE};
+use crate::storage::config_gen::xray_options::append_ordered_user_rules_str;
 use crate::storage::config_gen::xray_outbound::append_tagged_proxy_outbound;
 use crate::storage::config_gen::xray_raw_parts::is_http_url;
+use crate::storage::config_gen::xray_telegram::{append_telegram_guard_str, ProxyTarget};
 use crate::storage::store::route_codec::RouteRule;
 use crate::storage::store::settings::AppSettings;
 use crate::storage::StorageError;
@@ -54,16 +55,8 @@ pub fn generate_balanced_xray_config(
     out.push_str(",\"routing\":{\"domainStrategy\":\"IPIfNonMatch\",\"balancers\":[");
     append_balancer(&mut out, bal_tag, balancer)?;
     out.push_str("],\"rules\":["); out.push_str(PRIVATE_LAN_RULE);
-    for action in [RouteAction::Block, RouteAction::Direct, RouteAction::Proxy] {
-        let (domains, ips) = collect_rules_for_action(rules, action)?;
-        let (rk, rv) = if action == RouteAction::Proxy { ("balancerTag", bal_tag) } else { ("outboundTag", action.as_str()) };
-        for (field, vals) in [("domain", &domains), ("ip", &ips)] {
-            if !vals.is_empty() {
-                out.push_str(",{\"type\":\"field\""); push_kv_str_array(&mut out, true, field, vals);
-                push_kv_str(&mut out, true, rk, rv); out.push('}');
-            }
-        }
-    }
+    append_ordered_user_rules_str(&mut out, rules, "balancerTag", bal_tag)?;
+    append_telegram_guard_str(&mut out, &ProxyTarget::Balancer(bal_tag.to_owned()));
     out.push_str(",{\"type\":\"field\",\"network\":\"tcp,udp\"");
     push_kv_str(&mut out, true, "balancerTag", bal_tag); out.push_str("}]}}");
     Ok(out)

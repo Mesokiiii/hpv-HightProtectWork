@@ -1,15 +1,22 @@
-//! Atomic WFP transaction builder installing sublayer + filters with automatic rollback.
+//! Atomic WFP transaction builder installing or atomically replacing filters with rollback.
 
 use std::net::IpAddr;
 
 use super::compile::apply_rule;
-use super::filters::{WfpIpVersion, WfpRuleSpec};
+use super::config::KillSwitchConfig;
+use super::filters::WfpRuleSpec;
 use super::guids::NEW_HPW_SUBLAYER_GUID;
+use super::ruleset::build_vpn_ruleset;
 use super::session::WfpDynamicSession;
 use crate::os::net::{validate_win32_str, OsNetError, OsNetResult};
 use crate::os::win32::ffi::types::GUID;
 
 /// Atomic WFP sublayer + filter transaction builder.
+///
+/// Uses sublayer weight `0xFFFF` (highest possible `u16`, evaluated ahead of Windows Firewall's
+/// `FWPM_SUBLAYER_UNIVERSAL` at `0x8000`). Terminating `FWP_ACTION_BLOCK` in this sublayer cannot
+/// be overridden by lower sublayers, while `FWP_ACTION_PERMIT` with `flags = 0` stays a soft
+/// permit so Defender/Windows Firewall explicit block rules remain honored.
 #[derive(Debug, Clone)]
 pub struct WfpTransactionBuilder {
     sublayer_key: GUID,
@@ -29,32 +36,23 @@ impl WfpTransactionBuilder {
         }
     }
 
-    /// Builds the dual-stack IPv4 + IPv6 strict-route VPN ruleset.
+    /// Builds the full dual-stack, bidirectional ruleset from `cfg` for `sublayer_key`.
+    #[inline]
+    pub fn from_config(sublayer_key: GUID, cfg: &KillSwitchConfig) -> Self {
+        build_vpn_ruleset(sublayer_key, cfg)
+    }
+
+    /// Builds the dual-stack IPv4 + IPv6 strict-route VPN ruleset (backwards-compatible helper).
     pub fn with_strict_vpn_ruleset(
         tun_luid: u64,
         vpn_servers: &[IpAddr],
         block_dns_leaks: bool,
         allow_loopback: bool,
     ) -> Self {
-        let mut b = Self::new(NEW_HPW_SUBLAYER_GUID, "new_hpw Strict Route Sublayer");
-        if allow_loopback {
-            b.push_rule(WfpRuleSpec::allow_loopback(WfpIpVersion::V4));
-            b.push_rule(WfpRuleSpec::allow_loopback(WfpIpVersion::V6));
-        }
-        if tun_luid != 0 {
-            b.push_rule(WfpRuleSpec::allow_tun_luid(tun_luid, WfpIpVersion::V4));
-            b.push_rule(WfpRuleSpec::allow_tun_luid(tun_luid, WfpIpVersion::V6));
-        }
-        for &ip in vpn_servers {
-            b.push_rule(WfpRuleSpec::allow_vpn_server(ip, None, None));
-        }
-        if block_dns_leaks {
-            b.push_rule(WfpRuleSpec::block_udp_dns_leak(WfpIpVersion::V4));
-            b.push_rule(WfpRuleSpec::block_udp_dns_leak(WfpIpVersion::V6));
-        }
-        b.push_rule(WfpRuleSpec::block_all_egress(WfpIpVersion::V4));
-        b.push_rule(WfpRuleSpec::block_all_egress(WfpIpVersion::V6));
-        b
+        let cfg = KillSwitchConfig::new(tun_luid, vpn_servers.to_vec())
+            .with_block_dns_leaks(block_dns_leaks)
+            .with_allow_loopback(allow_loopback);
+        build_vpn_ruleset(NEW_HPW_SUBLAYER_GUID, &cfg)
     }
 
     #[inline]
@@ -90,8 +88,22 @@ impl WfpTransactionBuilder {
         Ok(())
     }
 
-    /// Executes an atomic BFE transaction, aborting and rolling back on any error.
+    /// Executes an atomic BFE transaction installing all queued rules.
+    #[inline]
     pub fn commit_live(&self, session: &mut WfpDynamicSession) -> OsNetResult<Vec<u64>> {
+        self.replace_live(session, &[])
+    }
+
+    /// Atomically installs all queued rules and deletes `old_ids` in a SINGLE BFE transaction.
+    ///
+    /// - New filters are added **before** `old_ids` are deleted -> zero plaintext leak window.
+    /// - Tolerates `FWP_E_FILTER_NOT_FOUND` on `old_ids` so stale IDs never wedge updates.
+    /// - On any failure, aborts the transaction so previous filters stay 100% intact (fail-closed).
+    pub fn replace_live(
+        &self,
+        session: &mut WfpDynamicSession,
+        old_ids: &[u64],
+    ) -> OsNetResult<Vec<u64>> {
         self.validate()?;
         session.begin_transaction()?;
         let outcome = (|| -> OsNetResult<Vec<u64>> {
@@ -104,6 +116,9 @@ impl WfpTransactionBuilder {
             let mut ids = Vec::with_capacity(self.rules.len());
             for rule in &self.rules {
                 ids.push(apply_rule(session, self.sublayer_key, rule)?);
+            }
+            for &old_id in old_ids {
+                session.delete_filter_by_id_if_exists(old_id)?;
             }
             Ok(ids)
         })();

@@ -14,14 +14,20 @@ fn test_event_loop_batch_dispatch_and_shutdown() {
         let mut c3 = IoContext::new(3, IoOp::TunRead, 12, 300);
         let mut stop = IoContext::new(0, IoOp::Shutdown, u32::MAX, 0);
 
-        ev_loop.port().post(64, 1, &mut c1).expect("post c1");
-        ev_loop.port().post(128, 2, &mut c2).expect("post c2");
-        ev_loop.port().post(256, 3, &mut c3).expect("post c3");
-        ev_loop.port().post(0, 0, &mut stop).expect("post shutdown");
+        // Reuse with stale negative NTSTATUS must be cleared by `post` before `poll_batch`.
+        c1.overlapped.Internal = (-1073741823i32 as u32) as usize; // STATUS_UNSUCCESSFUL
+        // SAFETY: All 4 contexts live on this stack frame until `ev_loop.run` drains them.
+        unsafe {
+            ev_loop.port().post(64, 1, &mut c1).expect("post c1");
+            ev_loop.port().post(128, 2, &mut c2).expect("post c2");
+            ev_loop.port().post(256, 3, &mut c3).expect("post c3");
+            ev_loop.port().post(0, 0, &mut stop).expect("post shutdown");
+        }
 
         let mut seen = Vec::new();
         ev_loop
             .run(500, |ev| {
+                assert!(ev.is_ok(), "reused IoContext must not leak stale NTSTATUS: {}", ev.error);
                 seen.push((ev.conn_id, ev.op, ev.bytes, ev.buf_idx, ev.user_tag));
                 true
             })

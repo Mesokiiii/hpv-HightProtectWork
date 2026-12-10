@@ -5,8 +5,8 @@
 use super::wininet_ffi::{PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY};
 use crate::os::net::{OsNetError, OsNetResult};
 
-/// Default loopback and RFC1918 private LAN bypass list for local HTTP/SOCKS proxies.
-pub const DEFAULT_BYPASS_LIST: &str = "localhost;127.*;10.*;172.16.*;192.168.*;[::1];<local>";
+/// Default loopback, link-local, and full RFC1918 private LAN bypass list for local HTTP proxies.
+pub const DEFAULT_BYPASS_LIST: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*;[::1];<local>";
 
 /// High-level summary of a captured WinINet proxy configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,24 +86,24 @@ fn validate_no_ctrl_or_nul(s: &str, err: &'static str) -> OsNetResult<()> {
     Ok(())
 }
 
-/// Validates `"host:port"` (including `[::1]:port` and optional `http=host:port` prefix).
+/// Validates strict `"host:port"` (including `[::1]:port` and optional single `http=`/`https=` prefix).
 pub fn validate_proxy_host_port(host_port: &str) -> OsNetResult<()> {
     validate_no_ctrl_or_nul(host_port, "proxy host:port contains invalid control or NUL byte")?;
     let trimmed = host_port.trim();
-    if trimmed.is_empty() {
-        return Err(OsNetError::InvalidInput("proxy host:port must not be empty"));
+    if trimmed.is_empty() || trimmed.contains(';') || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(OsNetError::InvalidInput("proxy host:port contains forbidden delimiter or whitespace"));
     }
-    let endpoint = trimmed.split('=').next_back().unwrap_or(trimmed);
-    let (host, port_str) = endpoint
-        .rsplit_once(':')
-        .ok_or(OsNetError::InvalidInput("proxy endpoint must contain ':port'"))?;
-    if host.is_empty() || host == "[]" {
-        return Err(OsNetError::InvalidInput("proxy host must not be empty"));
+    let endpoint = match trimmed.split_once('=') {
+        Some((s, rest)) if (s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) && !rest.contains('=') => rest,
+        Some(_) => return Err(OsNetError::InvalidInput("unsupported or malformed proxy scheme prefix")),
+        None => trimmed,
+    };
+    let (host, port_str) = endpoint.rsplit_once(':').ok_or(OsNetError::InvalidInput("proxy endpoint must contain ':port'"))?;
+    if host.is_empty() || host == "[]" || host.contains('/') || host.contains('@') {
+        return Err(OsNetError::InvalidInput("proxy host is empty or invalid"));
     }
     let port: u16 = port_str.parse().map_err(|_| OsNetError::InvalidInput("invalid proxy port"))?;
-    if port == 0 {
-        return Err(OsNetError::InvalidInput("proxy port must be in 1..=65535"));
-    }
+    if port == 0 { return Err(OsNetError::InvalidInput("proxy port must be in 1..=65535")); }
     Ok(())
 }
 

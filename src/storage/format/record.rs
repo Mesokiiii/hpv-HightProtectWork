@@ -37,6 +37,7 @@ pub mod kind {
     pub const ROUTE_CLEAR: u16 = 8;
     pub const CHECKPOINT: u16 = 9;
     pub const META_PUT: u16 = 10;
+    pub const SETTINGS_V2: u16 = 11;
 }
 
 /// Decoded write-ahead log record.

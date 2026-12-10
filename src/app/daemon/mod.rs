@@ -7,6 +7,7 @@ mod connect_tun;
 pub mod controller;
 mod handler;
 mod handler_ext;
+mod kill_switch;
 pub mod secret_redact;
 pub mod service;
 pub mod stats;
@@ -17,3 +18,5 @@ mod xray_launch;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ks;

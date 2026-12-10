@@ -1,48 +1,18 @@
-//! High-level crash-safe `KillSwitch` controller with Admin-free dry-run simulation mode.
-
-use std::net::IpAddr;
+//! High-level crash-safe `KillSwitch` controller with zero-leak atomic re-arm & dry-run mode.
 
 use super::builder::WfpTransactionBuilder;
+pub use super::config::KillSwitchConfig;
 use super::filters::WfpRuleSpec;
+use super::guids::NEW_HPW_SUBLAYER_GUID;
 use super::session::WfpDynamicSession;
 use crate::os::net::OsNetResult;
 
-/// Configuration describing traffic permitted while the kill switch is armed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KillSwitchConfig {
-    /// Active TUN/Wintun interface LUID (0 omits TUN allow rules for full lockdown).
-    pub tun_luid: u64,
-    /// Remote VPN server endpoint IPs allowed to bypass the egress block.
-    pub vpn_servers: Vec<IpAddr>,
-    /// Explicitly block non-TUN UDP/53 DNS leaks.
-    pub block_dns_leaks: bool,
-    /// Allow IPv4 & IPv6 loopback traffic (`127.0.0.0/8`, `::1`).
-    pub allow_loopback: bool,
-    /// When `true`, validates & simulates rules in memory without touching kernel WFP.
-    pub dry_run: bool,
-}
-
-impl KillSwitchConfig {
-    pub fn new(tun_luid: u64, vpn_servers: Vec<IpAddr>) -> Self {
-        Self { tun_luid, vpn_servers, block_dns_leaks: true, allow_loopback: true, dry_run: false }
-    }
-
-    #[inline]
-    pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
-        self.dry_run = dry_run;
-        self
-    }
-
-    #[inline]
-    pub const fn with_block_dns_leaks(mut self, enabled: bool) -> Self {
-        self.block_dns_leaks = enabled;
-        self
-    }
-}
-
-/// High-level VPN kill switch backed by a dynamic kernel-cleaned WFP session.
+/// High-level VPN kill switch backed by a persistent dynamic kernel-cleaned WFP session.
 ///
-/// Dropping `KillSwitch` automatically disarms it and closes the dynamic WFP session.
+/// - Re-arming swaps filters inside a **single atomic BFE transaction** (`replace_live`) so
+///   there is ZERO plaintext leak window during server switches or Proxy<->TUN transitions.
+/// - If re-arming fails, the previously armed session & filters remain intact (fail-closed).
+/// - Dropping `KillSwitch` disarms cleanly and closes the dynamic WFP session.
 pub struct KillSwitch {
     armed: bool,
     dry_run: bool,
@@ -65,28 +35,40 @@ impl KillSwitch {
     #[inline]
     pub const fn new_dry_run() -> Self { Self::new(true) }
 
-    /// Arms (or atomically re-arms) the kill switch and returns active filter rule count.
+    /// Arms or atomically re-arms the kill switch and returns the active filter rule count.
     pub fn arm(&mut self, config: &KillSwitchConfig) -> OsNetResult<usize> {
-        let builder = WfpTransactionBuilder::with_strict_vpn_ruleset(
-            config.tun_luid,
-            &config.vpn_servers,
-            config.block_dns_leaks,
-            config.allow_loopback,
-        );
-        builder.validate()?;
-        if self.armed {
-            self.disarm()?;
-        }
-        let rules = builder.rules().to_vec();
-        let count = rules.len();
         if self.dry_run || config.dry_run {
+            let builder = WfpTransactionBuilder::from_config(NEW_HPW_SUBLAYER_GUID, config);
+            builder.validate()?;
+            let rules = builder.rules().to_vec();
+            let count = rules.len();
             self.filter_ids = (1..=(count as u64)).collect();
             self.active_rules = rules;
             self.armed = true;
             return Ok(count);
         }
+
+        // Validate ruleset before opening or mutating any live kernel BFE session.
+        let preview = WfpTransactionBuilder::from_config(NEW_HPW_SUBLAYER_GUID, config);
+        preview.validate()?;
+
+        if let Some(session) = self.session.as_mut() {
+            // Atomic in-place swap on the persistent session: zero leak window, fail-closed!
+            let builder = WfpTransactionBuilder::from_config(session.sublayer_key(), config);
+            let new_ids = builder.replace_live(session, &self.filter_ids)?;
+            let rules = builder.rules().to_vec();
+            let count = rules.len();
+            self.filter_ids = new_ids;
+            self.active_rules = rules;
+            self.armed = true;
+            return Ok(count);
+        }
+
         let mut session = WfpDynamicSession::open_default()?;
+        let builder = WfpTransactionBuilder::from_config(session.sublayer_key(), config);
         let ids = builder.commit_live(&mut session)?;
+        let rules = builder.rules().to_vec();
+        let count = rules.len();
         self.session = Some(session);
         self.filter_ids = ids;
         self.active_rules = rules;
@@ -99,7 +81,7 @@ impl KillSwitch {
         if let Some(mut session) = self.session.take() {
             if session.begin_transaction().is_ok() {
                 for &id in &self.filter_ids {
-                    let _ = session.delete_filter_by_id(id);
+                    let _ = session.delete_filter_by_id_if_exists(id);
                 }
                 let _ = session.commit_transaction();
             }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use new_hpw::app::ui::dashboard::PQ_CIPHER_SUITE;
 use new_hpw::ipc::commands::{IpcCommand, IpcResponse};
+use new_hpw::storage::ProfileStore;
 use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::commands::dto::{DashboardPayload, ProfileSummary, StatsPayload};
@@ -41,12 +42,18 @@ pub fn get_dashboard_state(state: State<'_, AppBackendState>) -> Result<Dashboar
     ];
 
     let Ok(resps) = state.ipc.send_batch(&batch) else {
+        let ks_desired = ProfileStore::open(state.data_dir.join("profiles.wal"))
+            .map(|s| s.settings().kill_switch)
+            .unwrap_or(false);
         return Ok(DashboardPayload {
             daemon_online: false,
             connected: false,
             active_profile: None,
             tun_mode: false,
             kill_switch: false,
+            kill_switch_desired: ks_desired,
+            kill_switch_lockdown: false,
+            kill_switch_state: derive_kill_switch_state(false, ks_desired, false),
             system_proxy: None,
             cipher_suite: PQ_CIPHER_SUITE.to_owned(),
             stats: StatsPayload::default(),
@@ -61,23 +68,24 @@ pub fn get_dashboard_state(state: State<'_, AppBackendState>) -> Result<Dashboar
     };
 
     let (mut connected, mut active_profile, mut tun_mode) = (false, None, false);
-    let (mut kill_switch, mut system_proxy) = (true, None);
+    let (mut kill_switch, mut kill_switch_desired, mut kill_switch_lockdown) = (false, false, false);
+    let mut system_proxy = None;
     let mut stats = StatsPayload::default();
     let mut profiles = Vec::new();
 
     for resp in resps {
         match resp {
             IpcResponse::Status {
-                connected: c,
-                active_profile: ap,
-                tun_mode: tm,
-                kill_switch: ks,
+                connected: c, active_profile: ap, tun_mode: tm,
+                kill_switch: ks, kill_switch_desired: ksd, kill_switch_lockdown: ksl,
                 system_proxy: sp,
             } => {
                 connected = c;
                 active_profile = ap;
                 tun_mode = tm;
                 kill_switch = ks;
+                kill_switch_desired = ksd;
+                kill_switch_lockdown = ksl;
                 system_proxy = sp;
             }
             IpcResponse::Stats(s) => stats = StatsPayload::from(s),
@@ -88,11 +96,7 @@ pub fn get_dashboard_state(state: State<'_, AppBackendState>) -> Result<Dashboar
                 profiles = mapped;
             }
             IpcResponse::UpdateInfo {
-                current_version,
-                available_version,
-                pq_verified,
-                stage,
-                detail,
+                current_version, available_version, pq_verified, stage, detail,
             } if !pq_update.verified => {
                 pq_update.current_version = current_version;
                 pq_update.latest_version = available_version;
@@ -106,29 +110,31 @@ pub fn get_dashboard_state(state: State<'_, AppBackendState>) -> Result<Dashboar
         }
     }
 
+    let kill_switch_state = derive_kill_switch_state(kill_switch, kill_switch_desired, kill_switch_lockdown);
     Ok(DashboardPayload {
-        daemon_online: true,
-        connected,
-        active_profile,
-        tun_mode,
-        kill_switch,
-        system_proxy,
-        cipher_suite: PQ_CIPHER_SUITE.to_owned(),
-        stats,
-        profiles,
-        active_theme,
-        active_theme_url,
-        themes,
-        pq_update,
-        pending_import,
+        daemon_online: true, connected, active_profile, tun_mode,
+        kill_switch, kill_switch_desired, kill_switch_lockdown, kill_switch_state,
+        system_proxy, cipher_suite: PQ_CIPHER_SUITE.to_owned(), stats, profiles,
+        active_theme, active_theme_url, themes, pq_update, pending_import,
         last_message: "Служба подключения активна".to_owned(),
     })
 }
 
-fn overlay_local_networks(state: &AppBackendState, profiles: &mut [ProfileSummary]) {
-    if profiles.is_empty() {
-        return;
+fn derive_kill_switch_state(armed: bool, desired: bool, lockdown: bool) -> String {
+    if lockdown {
+        "lockdown"
+    } else if armed {
+        "armed"
+    } else if desired {
+        "standby"
+    } else {
+        "off"
     }
+    .to_owned()
+}
+
+fn overlay_local_networks(state: &AppBackendState, profiles: &mut [ProfileSummary]) {
+    if profiles.is_empty() { return; }
     let local_nets: HashMap<String, String> = state
         .read_local_profiles()
         .into_iter()
@@ -136,8 +142,6 @@ fn overlay_local_networks(state: &AppBackendState, profiles: &mut [ProfileSummar
         .map(|p| (p.id, p.network))
         .collect();
     for p in profiles.iter_mut() {
-        if let Some(net) = local_nets.get(&p.id) {
-            p.network = net.clone();
-        }
+        if let Some(net) = local_nets.get(&p.id) { p.network = net.clone(); }
     }
 }

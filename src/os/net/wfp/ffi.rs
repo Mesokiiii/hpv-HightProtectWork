@@ -54,6 +54,13 @@ pub type FwpmTransactionCommit0Fn = unsafe extern "system" fn(engineHandle: HAND
 
 pub type FwpmTransactionAbort0Fn = unsafe extern "system" fn(engineHandle: HANDLE) -> DWORD;
 
+pub type FwpmGetAppIdFromFileName0Fn = unsafe extern "system" fn(
+    fileName: LPCWSTR,
+    appId: *mut *mut FWP_BYTE_BLOB,
+) -> DWORD;
+
+pub type FwpmFreeMemory0Fn = unsafe extern "system" fn(p: *mut LPVOID);
+
 /// Dynamically resolved `fwpuclnt.dll` function dispatch table with RAII `FreeLibrary`.
 pub struct FwpuclntApi {
     module: HMODULE,
@@ -65,6 +72,8 @@ pub struct FwpuclntApi {
     pub FwpmTransactionBegin0: FwpmTransactionBegin0Fn,
     pub FwpmTransactionCommit0: FwpmTransactionCommit0Fn,
     pub FwpmTransactionAbort0: FwpmTransactionAbort0Fn,
+    pub FwpmGetAppIdFromFileName0: FwpmGetAppIdFromFileName0Fn,
+    pub FwpmFreeMemory0: FwpmFreeMemory0Fn,
 }
 
 // SAFETY: Exported Win32 DLL code addresses are process-global and thread-safe.
@@ -102,14 +111,14 @@ impl FwpuclntApi {
                     FwpmTransactionBegin0: load_sym(module, b"FwpmTransactionBegin0\0")?,
                     FwpmTransactionCommit0: load_sym(module, b"FwpmTransactionCommit0\0")?,
                     FwpmTransactionAbort0: load_sym(module, b"FwpmTransactionAbort0\0")?,
+                    FwpmGetAppIdFromFileName0: load_sym(module, b"FwpmGetAppIdFromFileName0\0")?,
+                    FwpmFreeMemory0: load_sym(module, b"FwpmFreeMemory0\0")?,
                 })
             })()
         };
         if resolved.is_err() {
             // SAFETY: `module` is non-null and owned by this failed initialization path.
-            unsafe {
-                let _ = FreeLibrary(module);
-            }
+            unsafe { let _ = FreeLibrary(module); }
         }
         resolved
     }
@@ -126,9 +135,7 @@ impl Drop for FwpuclntApi {
         if !self.module.is_null() {
             #[cfg(windows)]
             // SAFETY: `self.module` was returned by `LoadLibraryExW` and is freed once here.
-            unsafe {
-                let _ = FreeLibrary(self.module);
-            }
+            unsafe { let _ = FreeLibrary(self.module); }
             self.module = ptr::null_mut();
         }
     }

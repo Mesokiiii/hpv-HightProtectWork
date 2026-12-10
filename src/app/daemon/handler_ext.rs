@@ -68,6 +68,7 @@ impl DaemonController {
     }
 
     fn handle_delete_profile(&mut self, profile_id: &str) -> IpcResponse {
+        self.sync_profiles_from_wal();
         match self.profiles.remove_profile(profile_id) {
             Ok(true) => {
                 if self.active_profile.as_deref() == Some(profile_id) { self.teardown_session(); }

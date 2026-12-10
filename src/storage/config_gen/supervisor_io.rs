@@ -1,11 +1,15 @@
-//! Atomic config file writing and per-slot log file management for `CoreSupervisor`.
+//! Atomic config writing, per-slot log redirection, and graceful child shutdown.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::storage::StorageError;
+
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(400);
+const GRACEFUL_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Atomically writes `data` to `dest` via a `.tmp` sibling, `sync_all`, and rename.
 pub(super) fn write_config_atomic(dest: &Path, data: &[u8]) -> Result<(), StorageError> {
@@ -18,11 +22,7 @@ pub(super) fn write_config_atomic(dest: &Path, data: &[u8]) -> Result<(), Storag
     tmp_name.push(".tmp");
     let tmp_path = PathBuf::from(tmp_name);
     {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)?;
+        let mut f = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp_path)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -31,9 +31,6 @@ pub(super) fn write_config_atomic(dest: &Path, data: &[u8]) -> Result<(), Storag
 }
 
 /// Derives a slot-isolated log path from `config_path` stem to avoid A/B log lock contention.
-///
-/// Examples: `active_xray_a.json` -> `logs/xray_a.log`, `active_xray_b.json` -> `logs/xray_b.log`,
-/// fallback -> `logs/xray.log`.
 pub(super) fn resolve_log_path(config_path: &Path) -> Option<PathBuf> {
     let parent = config_path.parent().filter(|p| !p.as_os_str().is_empty())?;
     let logs_dir = parent.join("logs");
@@ -42,9 +39,7 @@ pub(super) fn resolve_log_path(config_path: &Path) -> Option<PathBuf> {
         Some(stem) if !stem.is_empty() => {
             let clean = stem.strip_prefix("active_").unwrap_or(stem);
             let safe = !clean.is_empty()
-                && clean
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+                && clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
             if safe { format!("{clean}.log") } else { "xray.log".to_owned() }
         }
         _ => "xray.log".to_owned(),
@@ -64,4 +59,68 @@ pub(super) fn open_log_stdio(log_path: &Option<PathBuf>) -> (Stdio, Stdio) {
         Ok(err_file) => (Stdio::from(out_file), Stdio::from(err_file)),
         Err(_) => (Stdio::null(), Stdio::from(out_file)),
     }
+}
+
+/// Attempts graceful termination (`CTRL_BREAK_EVENT` on Windows / `SIGTERM` on Unix) for up to
+/// 400 ms so Xray `WindowsTun.Close()` can restore `WeakHostSend` & routes before `kill()`.
+pub(super) fn graceful_stop_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let pid = child.id();
+    if pid != 0 && send_graceful_signal(pid) {
+        let deadline = Instant::now() + GRACEFUL_STOP_TIMEOUT;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(GRACEFUL_POLL_INTERVAL);
+        }
+    }
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn send_graceful_signal(pid: u32) -> bool {
+    use core::mem;
+    use crate::os::win32::ffi::kernel32::{GetModuleHandleW, GetProcAddress};
+    use crate::os::win32::ffi::types::{to_wide_null, BOOL, DWORD};
+
+    const CTRL_BREAK_EVENT: DWORD = 1;
+    type GenCtrlEventFn = unsafe extern "system" fn(DWORD, DWORD) -> BOOL;
+
+    let k32_w = to_wide_null("kernel32.dll");
+    // SAFETY: `kernel32.dll` is always mapped in every Win32 process; `pid` is non-zero.
+    let module = unsafe { GetModuleHandleW(k32_w.as_ptr()) };
+    if module.is_null() {
+        return false;
+    }
+    let sym = unsafe { GetProcAddress(module, b"GenerateConsoleCtrlEvent\0".as_ptr()) };
+    if sym.is_null() {
+        return false;
+    }
+    let func: GenCtrlEventFn = unsafe { mem::transmute_copy(&sym) };
+    unsafe { func(CTRL_BREAK_EVENT, pid) != 0 }
+}
+
+#[cfg(unix)]
+fn send_graceful_signal(pid: u32) -> bool {
+    const SIGTERM: i32 = 15;
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(p) = i32::try_from(pid) else { return false; };
+    if p <= 0 {
+        return false;
+    }
+    // SAFETY: Positive PID targeting our direct supervised child process.
+    unsafe { kill(p, SIGTERM) == 0 }
+}
+
+#[cfg(not(any(windows, unix)))]
+fn send_graceful_signal(_pid: u32) -> bool {
+    false
 }

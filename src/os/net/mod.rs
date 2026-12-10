@@ -33,8 +33,8 @@ pub use resilience::{
 };
 pub use service::{AutoStart, AutoStartPlan, ServiceControl, ServiceController, ServiceState};
 pub use wfp::{
-    KillSwitch, KillSwitchConfig, WfpAction, WfpDynamicSession, WfpIpVersion, WfpRuleKind,
-    WfpRuleSpec, WfpTransactionBuilder,
+    format_wfp_error, KillSwitch, KillSwitchConfig, WfpAction, WfpDirection, WfpDynamicSession,
+    WfpIpVersion, WfpRuleKind, WfpRuleSpec, WfpTransactionBuilder,
 };
 
 /// Result alias for `os::net` operations.
@@ -65,10 +65,10 @@ impl OsNetError {
     pub fn io(op: &'static str, err: impl fmt::Display) -> Self {
         Self::Io { op, detail: err.to_string() }
     }
-    /// Converts a Win32 / WFP status code into `OsNetError`, elevating `ERROR_ACCESS_DENIED`.
+    /// Converts a Win32 / WFP status code into `OsNetError`, elevating access-denied codes.
     #[inline]
     pub const fn from_win32(op: &'static str, code: u32) -> Self {
-        if code == ERROR_ACCESS_DENIED {
+        if code == ERROR_ACCESS_DENIED || code == wfp::errors::E_ACCESSDENIED {
             Self::AccessDenied(op)
         } else {
             Self::Win32 { op, code }

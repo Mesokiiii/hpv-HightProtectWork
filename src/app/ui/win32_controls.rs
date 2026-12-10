@@ -70,7 +70,10 @@ impl DashboardControls {
     }
 
     /// Synchronizes all displayed Win32 labels and button captions from `state`.
-    pub fn sync(&self, parent: HWND, state: &DashboardState) {
+    ///
+    /// # Safety
+    /// `parent` must be a valid Win32 window handle owned by the calling thread.
+    pub unsafe fn sync(&self, parent: HWND, state: &DashboardState) {
         set_text(self.lbl_banner, &state.banner_line());
         set_text(self.lbl_details, &state.format_multiline());
         let lbl = if state.phase == ConnectionPhase::Connected {

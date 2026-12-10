@@ -114,4 +114,15 @@ impl JsonVal {
             ))),
         }
     }
+
+    /// Reads an optional boolean field (`Null` or absent => `Ok(None)`).
+    pub fn opt_bool(&self, key: &str) -> Result<Option<bool>, IpcError> {
+        match self.get(key) {
+            None | Some(Self::Null) => Ok(None),
+            Some(Self::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(IpcError::InvalidSchema(format!(
+                "field '{key}' must be bool or null"
+            ))),
+        }
+    }
 }

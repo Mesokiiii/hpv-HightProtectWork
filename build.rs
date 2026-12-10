@@ -17,10 +17,9 @@ fn main() {
             .join("win_admin.manifest");
         let manifest_str = manifest_path.display();
 
-        for bin in ["hpwd", "hpw-setup-stub"] {
-            println!("cargo:rustc-link-arg-bin={bin}=/MANIFEST:EMBED");
-            println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTUAC:NO");
-            println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTINPUT:{manifest_str}");
-        }
+        let bin = "hpw-setup-stub";
+        println!("cargo:rustc-link-arg-bin={bin}=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTUAC:NO");
+        println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTINPUT:{manifest_str}");
     }
 }

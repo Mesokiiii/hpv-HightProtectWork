@@ -2,10 +2,8 @@
 
 use crate::ipc::wire::json_mini::{parse_json, try_to_json_string, JsonVal as J};
 use crate::protocol::ServerProfile;
-use crate::storage::config_gen::xray_json::validate_loglevel;
-use crate::storage::config_gen::xray_raw_guard::{
-    find_ci, has_duplicate_ci_keys, is_safe_public_probe_url, push_bool_ci, push_str_ci, strip_freedom_redirect,
-};
+use crate::storage::config_gen::xray_options::XrayRuntimeHints;
+use crate::storage::config_gen::xray_raw_guard::{find_ci, has_duplicate_ci_keys, is_safe_public_probe_url, push_bool_ci, push_str_ci, strip_freedom_redirect};
 use crate::storage::config_gen::xray_raw_parts::{clean_str, clean_str_arr, is_clean_text, push_opt, sanitize_routing, sanitize_tree};
 use crate::storage::store::{route_codec::RouteRule, settings::AppSettings};
 use crate::storage::StorageError;
@@ -15,35 +13,38 @@ const SAFE_SOCKOPT: &[&str] = &["tcpKeepAliveInterval", "tcpKeepAliveIdle", "tcp
 const STREAM_PASSTHROUGH: &[&str] = &["realitySettings", "wsSettings", "grpcSettings", "httpupgradeSettings", "tcpSettings", "kcpSettings", "quicSettings", "hysteriaSettings", "finalmask"];
 
 /// Sanitizes an untrusted raw Xray JSON config stored in `profile.get_extra("xray_json")`.
-pub fn sanitize_xray_json_profile(
-    profile: &ServerProfile, settings: &AppSettings, rules: &[RouteRule], loglevel: &str,
-) -> Result<String, StorageError> {
-    let level = validate_loglevel(loglevel)?;
+pub fn sanitize_xray_json_profile(profile: &ServerProfile, settings: &AppSettings, rules: &[RouteRule], loglevel: &str) -> Result<String, StorageError> {
+    sanitize_xray_json_with_hints(profile, settings, rules, &XrayRuntimeHints::with_loglevel(loglevel))
+}
+/// Sanitizes a raw Xray JSON config using trusted [`XrayRuntimeHints`] (preset/Telegram Guard).
+pub fn sanitize_xray_json_with_hints(profile: &ServerProfile, settings: &AppSettings, rules: &[RouteRule], hints: &XrayRuntimeHints) -> Result<String, StorageError> {
+    let level = hints.validate()?;
     settings.validate()?;
     let raw = profile.get_extra("xray_json").ok_or(StorageError::InvalidFormat("missing xray_json payload"))?;
     let parsed = parse_json(raw).map_err(|_| StorageError::InvalidFormat("invalid xray_json syntax"))?;
     let root_obj = parsed.as_object().ok_or(StorageError::InvalidFormat("xray_json root must be object"))?;
     if has_duplicate_ci_keys(root_obj) { return Err(StorageError::InvalidFormat("duplicate case-variant keys in xray_json")); }
-    let mut outbounds: Vec<J> = find_ci(root_obj, "outbounds").and_then(J::as_array)
-        .unwrap_or(&[]).iter().filter_map(sanitize_outbound).collect();
+    let mut outbounds: Vec<J> = find_ci(root_obj, "outbounds").and_then(J::as_array).unwrap_or(&[]).iter().filter_map(sanitize_outbound).collect();
     if outbounds.is_empty() { return Err(StorageError::InvalidFormat("xray_json has no valid outbounds")); }
     for (tag, proto) in [("direct", "freedom"), ("block", "blackhole")] {
         if !outbounds.iter().any(|o| o.get("tag").and_then(J::as_str) == Some(tag)) {
             outbounds.push(J::Object(vec![("tag".into(), J::Str(tag.into())), ("protocol".into(), J::Str(proto.into()))]));
         }
     }
-    let mut root = Vec::with_capacity(7);
-    root.push(("log".into(), J::Object(vec![("loglevel".into(), J::Str(level.into()))])));
+    let routing = sanitize_routing(find_ci(root_obj, "routing"), &mut outbounds, rules, hints)?;
+    let mut root = vec![
+        ("log".into(), J::Object(vec![("loglevel".into(), J::Str(level.into()))])),
+        ("inbounds".into(), build_safe_inbounds(settings)?),
+        ("outbounds".into(), J::Array(outbounds)),
+    ];
     push_opt(&mut root, "dns", find_ci(root_obj, "dns").and_then(sanitize_dns));
-    root.push(("inbounds".into(), build_safe_inbounds(settings)?));
-    root.push(("outbounds".into(), J::Array(outbounds)));
-    push_opt(&mut root, "routing", sanitize_routing(find_ci(root_obj, "routing"), rules)?);
+    push_opt(&mut root, "routing", routing);
     push_opt(&mut root, "observatory", find_ci(root_obj, "observatory").and_then(sanitize_observatory));
     push_opt(&mut root, "burstObservatory", find_ci(root_obj, "burstObservatory").and_then(sanitize_burst_obs));
     try_to_json_string(&J::Object(root)).map_err(|_| StorageError::InvalidFormat("failed to serialize sanitized xray_json"))
 }
 fn build_safe_inbounds(s: &AppSettings) -> Result<J, StorageError> {
-    let raw = format!(r#"[{{"tag":"socks","listen":"127.0.0.1","port":{},"protocol":"socks","settings":{{"auth":"noauth","udp":true,"ip":"127.0.0.1"}},"sniffing":{{"enabled":true,"destOverride":["http","tls","quic"]}}}},{{"tag":"http","listen":"127.0.0.1","port":{},"protocol":"http","sniffing":{{"enabled":true,"destOverride":["http","tls","quic"]}}}}]"#, s.socks_port, s.http_port);
+    let raw = format!(r#"[{{"tag":"socks","listen":"127.0.0.1","port":{},"protocol":"socks","settings":{{"auth":"noauth","udp":true,"ip":"127.0.0.1"}},"sniffing":{{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}}},{{"tag":"http","listen":"127.0.0.1","port":{},"protocol":"http","sniffing":{{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}}}]"#, s.socks_port, s.http_port);
     parse_json(&raw).map_err(|_| StorageError::InvalidFormat("failed to build safe inbounds"))
 }
 fn sanitize_outbound(v: &J) -> Option<J> {

@@ -1,7 +1,9 @@
 //! Full UI settings, routing rules, ping, and config export Serde DTOs (camelCase).
 
-use new_hpw::storage::AppSettings;
 use serde::{Deserialize, Serialize};
+
+#[path = "settings_v2_map.rs"]
+mod settings_v2_map;
 
 const DEFAULT_DNS: &str = "https://1.1.1.1/dns-query\nhttps://dns.google/dns-query";
 const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
@@ -52,9 +54,9 @@ pub struct UiSettingsDto {
 impl Default for UiSettingsDto {
     fn default() -> Self {
         Self {
-            mode: "proxy".into(), kill_switch: true, connect_on_launch: false, autostart: false,
+            mode: "proxy".into(), kill_switch: false, connect_on_launch: false, autostart: false,
             tray_on_close: true, auto_reconnect: true, sub_themes: true, language: "ru".into(),
-            auto_update: true, expert: false, socks_port: 10808, http_port: 10809,
+            auto_update: false, expert: false, socks_port: 10808, http_port: 10809,
             allow_lan: false, ipv6: false, dns: DEFAULT_DNS.into(), dns_mode: "ipv4".into(),
             mtu: 1500, routing_preset: "ru-direct".into(), lan_direct: true,
             provider_routing: true, dpi: true, frag_packets: "tlshello".into(),
@@ -67,7 +69,7 @@ impl Default for UiSettingsDto {
 }
 
 impl UiSettingsDto {
-    /// Validates ports, MTU, PQ rekey interval, probe interval, mux, log level, and UA.
+    /// Validates ports, MTU, PQ rekey interval, probe interval, mux, log level, UA, and V2 rules.
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.mode.as_str(), "proxy" | "tun") {
             return Err("mode must be 'proxy' or 'tun'".into());
@@ -96,29 +98,7 @@ impl UiSettingsDto {
         if self.user_agent.len() > 256 || self.user_agent.bytes().any(|b| b < 0x20 || b == 0x7F) {
             return Err("userAgent must be <= 256 bytes without control chars".into());
         }
-        Ok(())
-    }
-
-    /// Projects core-relevant fields into WAL-backed [`AppSettings`].
-    pub fn to_app_settings(&self) -> AppSettings {
-        AppSettings {
-            tun_mode: self.mode == "tun", kill_switch: self.kill_switch, dpi_bypass: self.dpi,
-            socks_port: self.socks_port, http_port: self.http_port,
-            pq_rekey_packets: self.rekey, custom_sub_ua: self.user_agent.clone(),
-            auto_update_core: self.auto_update,
-        }
-    }
-
-    /// Overlays live WAL [`AppSettings`] onto this UI settings snapshot.
-    pub fn overlay_app_settings(&mut self, s: &AppSettings) {
-        self.mode = if s.tun_mode { "tun" } else { "proxy" }.into();
-        self.kill_switch = s.kill_switch;
-        self.dpi = s.dpi_bypass;
-        self.socks_port = s.socks_port;
-        self.http_port = s.http_port;
-        self.rekey = s.pq_rekey_packets;
-        if !s.custom_sub_ua.is_empty() { self.user_agent = s.custom_sub_ua.clone(); }
-        self.auto_update = s.auto_update_core;
+        self.to_app_settings_v2().validate().map_err(|e| e.to_string())
     }
 }
 

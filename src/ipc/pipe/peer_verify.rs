@@ -74,8 +74,11 @@ pub fn verify_pid_peer(pid: u32, policy: &AllowedPeerPolicy) -> Result<PeerInfo,
 
 /// Retrieves the connecting client's PID via `GetNamedPipeClientProcessId` and
 /// verifies its full executable path against `policy`.
+///
+/// # Safety
+/// `pipe` must be a valid connected Win32 named-pipe server `HANDLE`.
 #[cfg(windows)]
-pub fn verify_pipe_client(pipe: HANDLE, policy: &AllowedPeerPolicy) -> Result<PeerInfo, IpcError> {
+pub unsafe fn verify_pipe_client(pipe: HANDLE, policy: &AllowedPeerPolicy) -> Result<PeerInfo, IpcError> {
     let mut pid: ULONG = 0;
     // SAFETY: `pipe` is a connected server pipe handle and `&mut pid` is valid.
     if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 {

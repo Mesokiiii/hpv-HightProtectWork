@@ -140,7 +140,8 @@ fn handle_tray_msg(hwnd: HWND, state: &mut WindowState, event: u32) -> LRESULT {
 #[cfg(windows)]
 pub(super) fn refresh_ui(hwnd: HWND, state: &mut WindowState) {
     let snap = state.controller.dashboard_snapshot();
-    state.controls.sync(hwnd, &snap);
+    // SAFETY: `hwnd` is the live main window handle received by `wnd_proc`.
+    unsafe { state.controls.sync(hwnd, &snap); }
     if let Some(tray) = state.tray.as_mut() {
         tray.set_tooltip(&format!("new_hpw — {}", snap.phase.as_str()));
     }

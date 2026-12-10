@@ -4,12 +4,14 @@ use crate::ipc::wire::json_mini::JsonVal as J;
 use crate::storage::config_gen::xray_raw_parts::{clean_str, is_clean_text, push_opt, sanitize_tree};
 
 /// Priority-0 immutable direct CIDRs preventing proxy/tunnel capture of loopback,
-/// link-local/IMDS, multicast, and broadcast traffic.
+/// unspecified, link-local/IMDS, multicast, and broadcast traffic.
 pub(crate) const P0_SAFETY_CIDRS: &[&str] = &[
+    "0.0.0.0/8",
     "127.0.0.0/8",
     "169.254.0.0/16",
     "::1/128",
     "fe80::/10",
+    "ff00::/8",
     "224.0.0.0/4",
     "255.255.255.255/32",
 ];
@@ -87,7 +89,7 @@ mod tests {
 
         let p0 = build_p0_safety_floor_rule();
         assert_eq!(p0.get("outboundTag").and_then(J::as_str), Some("direct"));
-        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(6));
+        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(8));
 
         let fr = parse_json(r#"{"Redirect":"127.0.0.1:22","fragment":{"packets":"tlshello"}}"#).unwrap();
         let cleaned = strip_freedom_redirect(&fr).expect("keep fragment");
@@ -99,5 +101,44 @@ mod tests {
         assert!(!is_safe_public_probe_url("http://www.gstatic.com/generate_204"));
         assert!(!is_safe_public_probe_url("https://169.254.169.254/latest/meta-data/"));
         assert!(!is_safe_public_probe_url("https://127.0.0.1:8080/probe"));
+    }
+
+    #[test]
+    fn hints_bind_tun_telegram_guard_order_and_dpi_fragment() {
+        use std::net::{IpAddr, Ipv4Addr};
+        use crate::protocol::{ProxyKind, ServerProfile};
+        use crate::routing::RouteAction;
+        use crate::storage::config_gen::{generate_xray_config_with_hints, XrayRuntimeHints, TELEGRAM_CIDRS};
+        use crate::storage::store::route_codec::{RouteMatchKind, RouteRule};
+        use crate::storage::AppSettings;
+
+        assert!(!TELEGRAM_CIDRS.contains(&"95.161.64.0/20"));
+        assert_eq!(TELEGRAM_CIDRS.len(), 14);
+        let mut p = ServerProfile::new(ProxyKind::Vless, "edge.example.net".into(), 443);
+        (p.uuid_or_user, p.network, p.security, p.sni, p.pbk) = (
+            "a1b2c3d4-e5f6-4789-9abc-def012345678".into(), "tcp".into(), "reality".into(),
+            "www.microsoft.com".into(), "mQ8v-ExampleRealityPublicKey43CharsLong000".into(),
+        );
+        let hints = XrayRuntimeHints {
+            uplink_interface: Some("Беспроводная сеть".into()),
+            pinned_hosts: vec![("edge.example.net".into(), vec![IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9))])],
+            routing_preset: "ru-direct".into(), lan_direct: true, provider_routing: true,
+            dpi_fragment: Some(("tlshello".into(), "100-200".into(), "10-20".into())),
+            ipv6: false, log_level: "info".into(),
+        };
+        let rules = vec![
+            RouteRule { id: 1, match_kind: RouteMatchKind::DomainSuffix, pattern: "first.proxy".into(), action: RouteAction::Proxy },
+            RouteRule { id: 2, match_kind: RouteMatchKind::DomainSuffix, pattern: "second.block".into(), action: RouteAction::Block },
+        ];
+        let json = generate_xray_config_with_hints(&p, &AppSettings::default(), &rules, &hints).expect("gen with hints");
+        let parsed = parse_json(&json).expect("valid json");
+        assert!(json.contains("\"routeOnly\":true") && json.contains("\"dialerProxy\":\"fragment\""));
+        assert!(json.contains("\"interface\":\"Беспроводная сеть\"") && json.contains("\"198.51.100.9\""));
+        assert!(json.contains("\"https://1.1.1.1/dns-query\"") && json.contains("\"0.0.0.0/8\"") && json.contains("\"ff00::/8\""));
+        let r_arr = parsed.get("routing").and_then(|r| r.get("rules")).and_then(J::as_array).unwrap();
+        let pos = |needle: &str| r_arr.iter().position(|x| format!("{x:?}").contains(needle)).unwrap();
+        assert!(pos("first.proxy") < pos("second.block"), "user rule order must be preserved");
+        assert!(pos("149.154.160.0/20") < pos("geosite:category-ru"), "Telegram Guard must precede geoip:ru");
+        assert!(pos("domain:t.me") < pos("geoip:ru"), "Telegram domains must precede geoip:ru");
     }
 }

@@ -5,7 +5,7 @@ const HWID_STORAGE_KEY = 'hpw.hwidAllowed';
 
 export const DEFAULT_SETTINGS = {
   mode: 'proxy',
-  killSwitch: true,
+  killSwitch: false,
   connectOnLaunch: false,
   autostart: false,
   trayOnClose: true,
@@ -96,15 +96,21 @@ export const state = {
   pendingHwidSubId: null,
   pendingImport: null,
   daemonOnline: false,
+  connected: false,
+  tunMode: false,
   activeMode: null,
   systemProxy: null,
+  killSwitchArmed: false,
+  killSwitchDesired: false,
+  killSwitchLockdown: false,
+  killSwitchState: 'off', // 'off' | 'standby' | 'armed' | 'lockdown'
   cipherSuite: 'ML-KEM-1024+X25519+Dual-AEAD',
   stats: { bytes_tx: 0, bytes_rx: 0, active_connections: 0, uptime_secs: 0 },
   activeTheme: 'default',
   activeThemeUrl: '',
   themes: [],
   pqUpdate: {
-    current_version: '0.1.0',
+    current_version: '0.2.0',
     latest_version: null,
     update_available: false,
     verified: false,
@@ -344,12 +350,29 @@ export function syncFromBackend(dash, subs, settings, rules) {
       state.pendingImport = dash.pending_import;
     }
 
-    if (!settings && dash.daemon_online) {
-      state.settings.killSwitch = Boolean(dash.kill_switch);
-    }
+    const ksArmed = Boolean(dash.kill_switch);
+    const ksDesired = Boolean(dash.kill_switch_desired ?? state.settings.killSwitch);
+    const ksLockdown = Boolean(dash.kill_switch_lockdown);
+    const ksState =
+      typeof dash.kill_switch_state === 'string' && dash.kill_switch_state
+        ? dash.kill_switch_state
+        : ksLockdown
+          ? 'lockdown'
+          : ksArmed
+            ? 'armed'
+            : ksDesired
+              ? 'standby'
+              : 'off';
+
+    state.killSwitchArmed = ksArmed;
+    state.killSwitchDesired = ksDesired;
+    state.killSwitchLockdown = ksLockdown;
+    state.killSwitchState = ksState;
 
     if (dash.connected) {
       state.status = 'connected';
+      state.connected = true;
+      state.tunMode = Boolean(dash.tun_mode);
       state.error = '';
       state.activeMode = dash.tun_mode ? 'tun' : 'proxy';
       state.systemProxy = typeof dash.system_proxy === 'string' ? dash.system_proxy : null;
@@ -357,6 +380,8 @@ export function syncFromBackend(dash, subs, settings, rules) {
         state.connectedSeconds = dash.stats.uptime_secs;
       }
     } else {
+      state.connected = false;
+      state.tunMode = false;
       state.activeMode = null;
       state.systemProxy = null;
       if (state.status === 'connected') {
@@ -534,6 +559,23 @@ export function isExportBlocked(sub) {
 
 export function isEndpointsHidden(sub) {
   return Boolean(sub && ((sub.policyFlags & (1 << 20)) !== 0));
+}
+
+export function getKillSwitchMeta() {
+  const ks = state.killSwitchLockdown
+    ? 'lockdown'
+    : state.killSwitchState ||
+      (state.killSwitchArmed ? 'armed' : state.settings.killSwitch ? 'standby' : 'off');
+  switch (ks) {
+    case 'lockdown':
+      return { state: 'lockdown', label: 'БЛОКИРОВКА (Lockdown)', shortLabel: 'БЛОКИРОВКА', tone: 'danger' };
+    case 'armed':
+      return { state: 'armed', label: 'Активен (WFP)', shortLabel: 'Активен (WFP)', tone: 'ok' };
+    case 'standby':
+      return { state: 'standby', label: 'Ожидание (нужен TUN)', shortLabel: 'Ожидание TUN', tone: 'warn' };
+    default:
+      return { state: 'off', label: 'Выключен', shortLabel: 'Выключен', tone: 'off' };
+  }
 }
 
 export function connectError(srv, sub) {

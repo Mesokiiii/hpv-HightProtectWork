@@ -86,6 +86,12 @@ pub struct DashboardPayload {
     pub active_profile: Option<String>,
     pub tun_mode: bool,
     pub kill_switch: bool,
+    #[serde(default)]
+    pub kill_switch_desired: bool,
+    #[serde(default)]
+    pub kill_switch_lockdown: bool,
+    #[serde(default)]
+    pub kill_switch_state: String,
     pub system_proxy: Option<String>,
     pub cipher_suite: String,
     pub stats: StatsPayload,

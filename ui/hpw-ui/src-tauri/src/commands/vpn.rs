@@ -38,8 +38,9 @@ pub async fn elevate_daemon_for_tun(
     state: State<'_, AppBackendState>,
 ) -> Result<ActionResult, String> {
     let ipc = state.ipc.clone();
+    let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::daemon_spawn::elevate_daemon_locked(ipc.config(), &ipc)?;
+        crate::daemon_spawn::elevate_daemon_locked(ipc.config(), &ipc, &data_dir)?;
         Ok(ActionResult {
             ok: true,
             message: "Служба перезапущена с правами администратора".to_owned(),
@@ -68,7 +69,7 @@ pub fn set_system_proxy(
     ipc_action(&state.ipc, &IpcCommand::SetSystemProxy { host_port: normalized })
 }
 
-/// Runs crash/network self-healing (via privileged `hpwd` when live, or local engine).
+/// Runs crash/network self-healing via live `hpwd` (never auto-spawning) or directly offline.
 #[tauri::command]
 pub async fn run_net_heal(
     state: State<'_, AppBackendState>,
@@ -77,23 +78,12 @@ pub async fn run_net_heal(
     let ipc = state.ipc.clone();
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if !dry_run {
-            if let Ok(IpcResponse::Ok { message }) =
-                ipc.send(&IpcCommand::NetHeal { dry_run: false })
-            {
-                return Ok(NetHealPayload {
-                    journal_found: false,
-                    orphan_pid: None,
-                    proxy_restored: true,
-                    firewall_cleaned: true,
-                    routes_cleaned: true,
-                    dns_flushed: true,
-                    journal_cleared: true,
-                    dry_run: false,
-                    actions: vec![message.clone()],
-                    summary: message,
-                });
-            }
+        if let Ok(resp) = ipc.send_once_no_spawn(&IpcCommand::NetHeal { dry_run }) {
+            return match resp {
+                IpcResponse::Ok { message } => Ok(parse_daemon_net_heal(&message, dry_run)),
+                IpcResponse::Error { message, .. } => Err(message),
+                other => Ok(parse_daemon_net_heal(&format!("{other:?}"), dry_run)),
+            };
         }
         let report = heal_network_state(&data_dir, true, dry_run)
             .map_err(|e| format!("Ошибка восстановления сети: {e}"))?;
@@ -101,6 +91,40 @@ pub async fn run_net_heal(
     })
     .await
     .map_err(|e| format!("Ошибка восстановления сети: {e}"))?
+}
+
+fn parse_daemon_net_heal(summary: &str, dry_run: bool) -> NetHealPayload {
+    let mut lines = summary.lines();
+    let header = lines.next().unwrap_or_default();
+    let flag = |key: &str| {
+        header
+            .split_whitespace()
+            .find_map(|tok| tok.strip_prefix(key))
+            .is_some_and(|v| v == "true")
+    };
+    let orphan_pid = header
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("orphan=pid="))
+        .and_then(|v| v.parse::<u32>().ok());
+    let mut actions: Vec<String> = lines
+        .map(|l| l.trim_start().strip_prefix("- ").unwrap_or(l.trim()).to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if actions.is_empty() && !summary.trim().is_empty() {
+        actions.push(summary.to_owned());
+    }
+    NetHealPayload {
+        journal_found: flag("journal_found="),
+        orphan_pid,
+        proxy_restored: flag("proxy="),
+        firewall_cleaned: flag("firewall="),
+        routes_cleaned: flag("routes="),
+        dns_flushed: flag("dns="),
+        journal_cleared: flag("cleared="),
+        dry_run: dry_run || header.contains("(dry-run)"),
+        actions,
+        summary: summary.to_owned(),
+    }
 }
 
 fn ipc_action(ipc: &DaemonClient, cmd: &IpcCommand) -> Result<ActionResult, String> {

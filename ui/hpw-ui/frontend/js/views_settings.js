@@ -1,5 +1,5 @@
 import { $, clear, el, svgIcon } from './dom.js';
-import { BAL_LABEL, getActiveSub, isExportBlocked, state } from './state.js';
+import { BAL_LABEL, getActiveSub, getKillSwitchMeta, isExportBlocked, state } from './state.js';
 
 export const ACCENTS = [
   ['goldapple', 'Золотое Яблоко'],
@@ -483,7 +483,7 @@ function buildUpdateItems() {
     el(
       'div',
       { class: 'setting-row' },
-      buildInfo(`Версия ${pq.current_version || '0.1.0'}`, pqVerificationSummary(pq)),
+      buildInfo(`Версия ${pq.current_version || '0.2.0'}`, pqVerificationSummary(pq)),
       el(
         'button',
         { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'checkUpdate' } },
@@ -570,12 +570,30 @@ function buildItemNodes(it, locked, opts) {
 
   switch (it.type) {
     case 'toggle': {
+      let control = buildSwitch(it.key, S[it.key], dis, it.title);
+      if (it.key === 'killSwitch') {
+        const ks = getKillSwitchMeta();
+        control = el(
+          'div',
+          { class: 'setting-control' },
+          el(
+            'span',
+            {
+              class: `ks-status ks-status--${ks.tone}`,
+              id: 'settingsKillSwitchStatus',
+              'aria-live': 'polite',
+            },
+            ks.label
+          ),
+          control
+        );
+      }
       const nodes = [
         el(
           'div',
           { class: `setting-row is-toggle${disCls}` },
           buildInfo(it.title, it.desc),
-          buildSwitch(it.key, S[it.key], dis, it.title)
+          control
         ),
       ];
       if (it.warnOn && S[it.key]) {

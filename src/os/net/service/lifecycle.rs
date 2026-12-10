@@ -121,8 +121,10 @@ impl ServiceController {
     }
 
     /// Registers `handler` with the live Windows SCM for this service name.
+    /// # Safety
+    /// `context` must remain valid for all SCM callbacks while the service is registered.
     #[cfg(windows)]
-    pub fn register_handler(&self, handler: LPHANDLER_FUNCTION_EX, context: LPVOID) -> OsNetResult<()> {
+    pub unsafe fn register_handler(&self, handler: LPHANDLER_FUNCTION_EX, context: LPVOID) -> OsNetResult<()> {
         let wide = to_wide_null(&self.service_name);
         let handle = unsafe { RegisterServiceCtrlHandlerExW(wide.as_ptr(), handler, context) };
         if handle.is_null() {

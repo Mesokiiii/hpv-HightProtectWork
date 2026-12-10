@@ -5,7 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-use super::supervisor_io::{open_log_stdio, resolve_log_path, write_config_atomic};
+use super::supervisor_io::{
+    graceful_stop_child, open_log_stdio, resolve_log_path, write_config_atomic,
+};
 use crate::storage::config_gen::verify::verify_core_binary;
 use crate::storage::StorageError;
 
@@ -67,8 +69,9 @@ impl CoreSupervisor {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
 
         let child = cmd
@@ -119,13 +122,10 @@ impl CoreSupervisor {
         }
     }
 
-    /// Gracefully terminates and reaps the running external core process if active.
+    /// Gracefully terminates (`CTRL_BREAK_EVENT`/`SIGTERM` + fallback kill) and reaps child.
     pub fn stop(&mut self) -> Result<(), StorageError> {
         if let Some(mut child) = self.child.take() {
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
+            graceful_stop_child(&mut child);
         }
         Ok(())
     }

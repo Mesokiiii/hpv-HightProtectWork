@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-/// Bound loopback ports exposed by [`super::LocalProxyRelay`].
+/// Bound loopback/LAN ports exposed by [`super::LocalProxyRelay`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RelayPorts {
     pub http_port: u16,
@@ -15,6 +15,8 @@ pub struct RelayStats {
     pub generation: u64,
     pub active_conns: usize,
     pub total_conns: u64,
+    pub failed_dials: u64,
+    pub rejected_conns: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
 }
@@ -29,11 +31,16 @@ pub(super) struct RelayShared {
     _pad_ctrl: [u8; 48],
     active_conns: AtomicUsize,
     total_conns: AtomicU64,
-    _pad_conns: [u8; 48],
+    failed_dials: AtomicU64,
+    rejected_conns: AtomicU64,
+    _pad_conns: [u8; 32],
     bytes_tx: AtomicU64,
     _pad_tx: [u8; 56],
     bytes_rx: AtomicU64,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<RelayShared>() == 256);
 
 #[inline(always)]
 fn pack_targets(http: u16, socks: u16) -> u32 {
@@ -49,7 +56,9 @@ impl RelayShared {
             _pad_ctrl: [0u8; 48],
             active_conns: AtomicUsize::new(0),
             total_conns: AtomicU64::new(0),
-            _pad_conns: [0u8; 48],
+            failed_dials: AtomicU64::new(0),
+            rejected_conns: AtomicU64::new(0),
+            _pad_conns: [0u8; 32],
             bytes_tx: AtomicU64::new(0),
             _pad_tx: [0u8; 56],
             bytes_rx: AtomicU64::new(0),
@@ -99,6 +108,12 @@ impl RelayShared {
     pub(super) fn release_conn(&self) { self.active_conns.fetch_sub(1, Ordering::AcqRel); }
 
     #[inline(always)]
+    pub(super) fn inc_failed_dial(&self) { self.failed_dials.fetch_add(1, Ordering::Relaxed); }
+
+    #[inline(always)]
+    pub(super) fn inc_rejected_conn(&self) { self.rejected_conns.fetch_add(1, Ordering::Relaxed); }
+
+    #[inline(always)]
     pub(super) fn add_tx(&self, bytes: u64) { self.bytes_tx.fetch_add(bytes, Ordering::Relaxed); }
 
     #[inline(always)]
@@ -109,6 +124,8 @@ impl RelayShared {
             generation: self.generation.load(Ordering::Acquire),
             active_conns: self.active_conns.load(Ordering::Relaxed),
             total_conns: self.total_conns.load(Ordering::Relaxed),
+            failed_dials: self.failed_dials.load(Ordering::Relaxed),
+            rejected_conns: self.rejected_conns.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
         }

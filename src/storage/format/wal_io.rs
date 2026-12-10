@@ -18,6 +18,7 @@ pub(crate) fn open_rw(path: &Path) -> Result<File, StorageError> {
         .create(true)
         .read(true)
         .write(true)
+        .truncate(false)
         .open(path)?)
 }
 

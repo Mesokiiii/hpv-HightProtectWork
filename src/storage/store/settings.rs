@@ -37,7 +37,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             tun_mode: false,
-            kill_switch: true,
+            kill_switch: false,
             dpi_bypass: true,
             socks_port: 10808,
             http_port: 10809,

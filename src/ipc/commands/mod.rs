@@ -3,6 +3,7 @@
 pub mod dispatch;
 pub mod response;
 pub mod response_ext;
+mod response_status;
 pub mod response_sub;
 pub mod schema;
 pub mod schema_ext;

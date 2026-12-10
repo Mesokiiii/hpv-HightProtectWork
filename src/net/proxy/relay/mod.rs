@@ -2,6 +2,7 @@
 
 mod gateway;
 mod pump;
+mod sock_opts;
 mod state;
 
 #[cfg(test)]

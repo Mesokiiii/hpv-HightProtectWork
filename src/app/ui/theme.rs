@@ -87,7 +87,10 @@ impl ThemeResources {
     }
 
     /// Styles static text controls (`WM_CTLCOLORSTATIC`) in dark mode.
-    pub fn style_static(&self, hdc: HDC, is_banner: bool) -> HBRUSH {
+    ///
+    /// # Safety
+    /// `hdc` must be a valid Win32 device context handle supplied by `WM_CTLCOLORSTATIC`.
+    pub unsafe fn style_static(&self, hdc: HDC, is_banner: bool) -> HBRUSH {
         // SAFETY: `hdc` is a valid Win32 device context supplied by `WM_CTLCOLORSTATIC`.
         unsafe {
             SetBkMode(hdc, TRANSPARENT);
@@ -98,7 +101,10 @@ impl ThemeResources {
     }
 
     /// Styles single-line text input controls (`WM_CTLCOLOREDIT`) in dark mode.
-    pub fn style_edit(&self, hdc: HDC) -> HBRUSH {
+    ///
+    /// # Safety
+    /// `hdc` must be a valid Win32 device context handle supplied by `WM_CTLCOLOREDIT`.
+    pub unsafe fn style_edit(&self, hdc: HDC) -> HBRUSH {
         // SAFETY: `hdc` is supplied by `WM_CTLCOLOREDIT`.
         unsafe {
             SetBkMode(hdc, OPAQUE);
@@ -124,7 +130,10 @@ impl Drop for ThemeResources {
 }
 
 /// Applies Windows 10/11 immersive dark titlebar attribute (best-effort on older Windows).
+///
+/// # Safety
+/// `hwnd` must be a valid Win32 window handle owned by the calling process.
 #[cfg(windows)]
-pub fn apply_dark_chrome(hwnd: HWND) {
-    let _ = set_dark_title_bar(hwnd, true);
+pub unsafe fn apply_dark_chrome(hwnd: HWND) {
+    let _ = unsafe { set_dark_title_bar(hwnd, true) };
 }
