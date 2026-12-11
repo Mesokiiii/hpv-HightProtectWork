@@ -1,35 +1,109 @@
-<p align="center">
-  <a href="README.md">English</a> |
-  <b>Русский</b> |
-  <a href="README.zh-CN.md">简体中文</a>
-</p>
+<div align="center">
+
+<img src="assets/logo.png" alt="Логотип HPW" width="112" height="112" />
 
 # HPW (`new_hpw`)
 
-**Клиентская оболочка** на чистом Rust с нулевыми внешними зависимостями для работы с прокси- и туннельными ядрами, с изолированным десктопным интерфейсом Tauri v2, бесшовным A/B-переключением, постоянным Wintun TUN-шлюзом и постквантовой системой автообновлений.
+**Клиентская оболочка на чистом Rust без внешних зависимостей** для прокси- и туннельных ядер с изолированным UI на Tauri v2, системным WFP Kill Switch, постоянным Wintun TUN-шлюзом, бесшовным A/B-переключением и постквантовой криптографией.
+
+<p>
+  <a href="README.md">English</a> ·
+  <b>Русский</b> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Mesokiiii/hpv-HightProtectWork?style=for-the-badge&color=84cc16&labelColor=111815" alt="Последний релиз" />
+  </a>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/releases">
+    <img src="https://img.shields.io/github/downloads/Mesokiiii/hpv-HightProtectWork/total?style=for-the-badge&color=22c55e&labelColor=111815" alt="Всего скачиваний" />
+  </a>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Mesokiiii/hpv-HightProtectWork/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=111815" alt="Статус CI" />
+  </a>
+  <img src="https://img.shields.io/badge/core%20deps-0%20crates-a3ff12?style=for-the-badge&labelColor=111815" alt="Ноль внешних крейтов в ядре" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/Mesokiiii/hpv-HightProtectWork?style=for-the-badge&color=38bdf8&labelColor=111815" alt="Лицензия MIT" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-6366f1?style=for-the-badge&labelColor=111815" alt="Windows и Linux" />
+</p>
+
+<p>
+  <a href="#скачать">Скачать</a> ·
+  <a href="#почему-hpw">Преимущества</a> ·
+  <a href="#протоколы-и-возможности">Протоколы</a> ·
+  <a href="#архитектура">Архитектура</a> ·
+  <a href="#сборка-из-исходников">Сборка</a> ·
+  <a href="partner-kit/README.ru.md">Partner Kit</a> ·
+  <a href="SECURITY.md">Безопасность</a> ·
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/discussions">Обсуждения</a>
+</p>
+
+</div>
 
 > [!IMPORTANT]
 > **HPW — это не VPN-сервис, а исключительно клиентская оболочка.** Проект не предоставляет, не продаёт и не содержит встроенных серверов, подписок или доступа к сети. Приложение работает только с конфигурациями, которые пользователь добавляет самостоятельно.
 
+---
+
+## Почему HPW?
+
+Большинство десктопных прокси/VPN-клиентов постоянно держат тяжёлый Electron/WebView в оперативной памяти и тянут сотни сторонних зависимостей. **HPW (`new_hpw`)** спроектирован ради минимальной поверхности атаки, отсутствия окон утечек и ультранизкого потребления ресурсов:
+
+| Преимущество | Реализация в HPW |
+|---|---|
+| **Ноль зависимостей в ядре** | В корневом `Cargo.toml` секция `[dependencies]` **полностью пуста** (только `std` и прямой OS FFI). Интерфейс Tauri v2 изолирован в отдельном `[workspace]`. |
+| **0 Б ОЗУ интерфейса в фоне** | При закрытии окна WebView2 полностью выгружается (`0 Б` RAM), а в трее остаётся нативный Win32-процесс `hpw-tray.exe` (`< 1.5 МБ` ОЗУ) с открытием по одинарному клику. |
+| **WFP Kill Switch и Lockdown** | Ядерный файрвол Windows Filtering Platform: реальный Wintun `NET_LUID`, блокировка утечек IPv4/IPv6, DNS/DoT/DoQ (53/853), DHCP/NDP, фильтрация по AppId `xray.exe`, атомарные транзакции `replace_live`, `watchdog` и баннер **Lockdown**. |
+| **Бесшовное A/B-переключение и TUN** | Демон `hpwd` переключает серверы без обрыва Wintun TUN и утечки реального IP; встроен нативный Xray-core TUN, приоритетный **Telegram Guard**, DPI-фрагментация и автолечение сети (`new_hpw net-heal`). |
+| **Постквантовая криптография** | Собственные pure-Rust реализации `ML-KEM-1024 + X25519 + Dual-AEAD` для туннеля и гибридной подписи обновлений `Ed25519 + WOTS+/Merkle` (`SHA3-512 + BLAKE3`, защита от отката SemVer). |
+| **Аудируемая модульная кодовая база** | Строгая декомпозиция (`<= 150` строк на `.rs`-файл), проверяемая в CI без единого предупреждения компилятора (`-D warnings`). |
+
+---
+
 ## Скачать
 
-Официальные релизные сборки публикуются в [GitHub Releases](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest):
+Официальные подписанные релизные сборки публикуются в **[GitHub Releases](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest)**:
 
-| Файл | Описание |
-|---|---|
-| `hpw-setup-win64.exe` | Самораспаковывающийся установщик Windows x64 (запуск с правами администратора UAC, автоматическая регистрация протокола `newhpw://`, ярлыки на рабочем столе и в меню «Пуск») |
-| `hpw-win64-portable.zip` | Portable-архив для Windows x64 (не требует установки) |
-| `hpw-linux-x86_64.tar.gz` | Статические `musl`-бинарники для Linux x86_64 (`new_hpw`, `hpwd`) |
-| `manifest.nhpwsig` | Постквантово подписанный манифест релиза (`Ed25519` + `WOTS+/Merkle`) |
-| `SHA256SUMS.txt` | Контрольные суммы SHA-256 для всех файлов релиза |
+| Файл | Платформа | Описание |
+|---|---|---|
+| [`hpw-setup-win64.exe`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/hpw-setup-win64.exe) | Windows x64 | Самораспаковывающийся установщик и автообновление (UAC по требованию, регистрация `newhpw://`, ярлыки на рабочем столе и в меню «Пуск») |
+| [`hpw-win64-portable.zip`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/hpw-win64-portable.zip) | Windows x64 | Portable-архив — распакуйте и запустите `hpw-ui.exe` без установки |
+| [`hpw-linux-x86_64.tar.gz`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest) | Linux x86_64 | Статические `musl`-бинарники (`new_hpw`, `hpwd`) |
+| [`manifest.nhpwsig`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/manifest.nhpwsig) | Все | Постквантово подписанный манифест релиза (`Ed25519` + `WOTS+/Merkle`) |
+| [`SHA256SUMS.txt`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/SHA256SUMS.txt) | Все | Контрольные суммы SHA-256 для всех файлов релиза |
+
+---
+
+## Протоколы и возможности
+
+- **Прокси и антицензурные протоколы:** `VLESS` (TCP / XHTTP / gRPC / WebSocket / **XTLS Reality**), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`
+- **Нативный постквантовый гибридный режим:** `X25519 + ML-KEM-1024 + Dual-AEAD` на чистом Rust без внешних библиотек
+- **Туннель и маршрутизация:** нативный Xray-core TUN (`wintun.dll`), режим системного прокси, раздельное туннелирование (`geoip` / `geosite` / подписанные `.hpwroute`), приоритетный Telegram Guard, обход LAN, DPI-фрагментация, настройка DNS и MTU
+- **Защита от утечек:** ядерный Windows Filtering Platform (WFP) Kill Switch с атомарной сменой серверов (`replace_live`) и аварийным режимом **Lockdown**
+- **Экосистема для провайдеров ([`partner-kit/`](partner-kit/README.ru.md)):** готовая интеграция с **Remnawave, Marzban, PasarGuard и 3x-ui**, зашифрованные и подписанные ссылки `HPW-Crypt v1` (`newhpw://crypt1/`), пакеты тем `.hpwtheme` в CSS/SVG-песочнице, подписанные маршруты `.hpwroute` и несвязываемая привязка устройств (HWID)
+
+---
 
 ## Архитектура
 
+```mermaid
+flowchart LR
+    UI["hpw-ui.exe (Tauri v2, 0 Б RAM в фоне)"] -->|"Named Pipe IPC (MIC SACL)"| Daemon["hpwd (Ядро на чистом Rust)"]
+    Tray["hpw-tray.exe (Win32, < 1.5 МБ RAM)"] -->|"Named Pipe IPC"| Daemon
+    CLI["new_hpw CLI"] --> Daemon
+    Daemon -->|"Атомарный replace_live"| WFP["WFP Kill Switch и Lockdown"]
+    Daemon -->|"Бесшовный A/B-переход"| Core["Xray-core TUN / Постквантовый туннель"]
+    Core -->|"Постоянный Wintun"| Net["Шифрованный трафик"]
+    Updater["PQ-автообновление (Ed25519 + WOTS+/Merkle)"] -->|"Проверка и SFX-апгрейд"| Daemon
+```
+
 - **Ядро без внешних зависимостей:** корневой `Cargo.toml` имеет пустую секцию `[dependencies]` (только `std` и прямой OS FFI). Десктопный UI на Tauri v2 (`ui/hpw-ui/src-tauri`) вынесен в отдельный `[workspace]`, поэтому зависимости интерфейса не попадают в ядро.
-- **Бесшовное A/B-переключение и постоянный Wintun TUN-шлюз:** фоновый демон (`hpwd`) выполняет атомарное переключение исходящих туннелей без утечки реального IP и сохраняет интерфейс `wintun.dll` и таблицу маршрутизации при смене серверов, с самовосстановлением сети после сбоев (`new_hpw net-heal`).
-- **Поддерживаемые протоколы:** VLESS (TCP / XHTTP / gRPC / WS / Reality), VMess, Trojan, Shadowsocks и Hysteria2, а также собственный постквантовый гибридный туннель (`X25519 + ML-KEM-1024 + Dual-AEAD`).
-- **Постквантовые автообновления:** манифесты релизов подписываются гибридной схемой `Ed25519 + WOTS+/Merkle`, проверяются по вшитому на этапе компиляции публичному ключу, двойному хэшу (`SHA3-512 + BLAKE3`) и строгой защите от отката версий (anti-downgrade SemVer). На Windows обновление выполняется через самодостаточный SFX-установщик, что позволяет обновлять старые версии даже после масштабного рефакторинга архитектуры с сохранением пользовательских данных.
-- **Экосистема для провайдеров ([`partner-kit/`](partner-kit/README.ru.md)):** зашифрованные и подписанные ссылки подключения `HPW-Crypt v1` (`newhpw://crypt1/`), подписанные пакеты тем `.hpwtheme` в изолированной CSS/SVG-песочнице, подписанные правила маршрутизации `.hpwroute` и несвязываемая привязка устройств (HWID) для каждого провайдера отдельно.
+- **Защищённый IPC и минимальные права:** `hpw-ui.exe` и `hpwd.exe` запускаются с правами `asInvoker` и запрашивают UAC только при включении TUN / Kill Switch; обмен идёт по Named Pipe с меткой целостности Medium-IL MIC SACL (`S:(ML;;NW;;;ME)`).
+- **Постквантовые автообновления:** манифесты релизов подписываются гибридной схемой `Ed25519 + WOTS+/Merkle`, проверяются по вшитому на этапе компиляции публичному ключу, двойному хэшу (`SHA3-512 + BLAKE3`) и строгой защите от отката версий (anti-downgrade SemVer). На Windows обновление выполняется через самодостаточный SFX-установщик с сохранением пользовательских данных.
+
+---
 
 ## Сборка из исходников
 
@@ -58,7 +132,12 @@ cargo test --lib
 cargo build --release --target x86_64-unknown-linux-musl --bin new_hpw --bin hpwd
 ```
 
+---
+
 ## Подпись и выпуск релизов
+
+<details>
+<summary><strong>Локальная упаковка Windows SFX, постквантовая подпись манифеста и секреты GitHub Actions</strong></summary>
 
 ### Локальная упаковка SFX-установщика и Portable ZIP (Windows)
 
@@ -88,9 +167,9 @@ new_hpw release keygen --out /path/to/hpw_release_key.json
 # Подпись манифеста релиза
 new_hpw release sign \
   --key /path/to/hpw_release_key.json \
-  --version 0.1.0 \
+  --version 0.2.1 \
   --channel stable \
-  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.1.0" \
+  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.2.1" \
   --asset release_out/hpw-setup-win64.exe \
   --asset release_out/hpw-win64-portable.zip \
   --asset release_out/hpw-linux-x86_64.tar.gz \
@@ -99,23 +178,40 @@ new_hpw release sign \
 
 ### Автоматические релизы в GitHub Actions
 
-Отправка тега версии (`git tag v0.1.0 && git push origin v0.1.0`) или ручной запуск воркфлоу **Release** (`workflow_dispatch` с параметром `version`) собирает артефакты для Windows и Linux и публикует GitHub Release через [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Отправка тега версии (`git tag v0.2.1 && git push origin v0.2.1`) или ручной запуск воркфлоу **Release** (`workflow_dispatch` с параметром `version`) собирает артефакты для Windows и Linux и публикует GitHub Release через [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
-Необязательные секреты репозитория для автоматической подписи в CI:
-
-| Секрет | Назначение |
+| Необязательный секрет CI | Назначение |
 |---|---|
-| `WINDOWS_CERT_PFX_B64` | Base64-кодированный сертификат Authenticode `.pfx` (включает подпись `signtool.exe` для всех бинарников и `hpw-setup-win64.exe`) |
+| `WINDOWS_CERT_PFX_B64` | Base64-кодированный сертификат Authenticode `.pfx` (подпись `signtool.exe` для бинарников и `hpw-setup-win64.exe`) |
 | `WINDOWS_CERT_PASSWORD` | Пароль от сертификата `WINDOWS_CERT_PFX_B64` |
-| `HPW_RELEASE_KEY_JSON` | JSON-файл гибридного ключа подписи `Ed25519 + WOTS+/Merkle` (включает автоматическую генерацию и загрузку `manifest.nhpwsig`) |
+| `HPW_RELEASE_KEY_JSON` | JSON-файл гибридного ключа подписи `Ed25519 + WOTS+/Merkle` (генерация и загрузка `manifest.nhpwsig`) |
 
-## Присоединяйтесь к разработке
+</details>
+
+---
+
+## Присоединяйтесь к разработке и безопасности
 
 Мы будем рады участникам — особенно **специалистам по криптографии, аудиторам безопасности и системным Rust-разработчикам**.
 
-Направления, где помощь особенно ценна:
 - **Криптография и аудит безопасности:** независимое ревью наших pure-Rust реализаций `ML-KEM-1024`, `X25519`, `Ed25519`, `WOTS+/Merkle`, `Dual-AEAD` и `HPW-Crypt v1`, проверка constant-time, устойчивость к атакам по сторонним каналам и фаззинг.
 - **Сети и транспорты:** низкоуровневая оптимизация TUN и релея, обход DPI, маршрутизация/`nftables` под Linux и совместимость протоколов.
 - **Кроссплатформенность и UI:** сборки под Linux/macOS, улучшение интерфейса и локализации.
 
-Открывайте [Issues](https://github.com/Mesokiiii/hpv-HightProtectWork/issues) и присылайте Pull Request. Просим сохранять ключевые принципы ядра: ноль внешних зависимостей в корневом `Cargo.toml` и компактные модули (`<= 150` строк на `.rs`-файл).
+Ознакомьтесь с [`CONTRIBUTING.md`](CONTRIBUTING.md) перед отправкой Pull Request, следите за историей версий в [`CHANGELOG.md`](CHANGELOG.md), а об уязвимостях сообщайте приватно согласно [`SECURITY.md`](SECURITY.md).
+
+---
+
+## История звёзд
+
+<div align="center">
+  <a href="https://star-history.com/#Mesokiiii/hpv-HightProtectWork&Date">
+    <img src="https://api.star-history.com/svg?repos=Mesokiiii/hpv-HightProtectWork&type=Date" alt="График звёзд GitHub" width="680" />
+  </a>
+</div>
+
+---
+
+## Лицензия
+
+Проект распространяется под лицензией **[MIT License](LICENSE)**. Если проект оказался полезным, поставьте ему ⭐ на GitHub!

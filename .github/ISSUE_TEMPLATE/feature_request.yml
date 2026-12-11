@@ -1,0 +1,37 @@
+name: Feature Request
+description: Suggest a new protocol, UX improvement, platform target, or architecture idea
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What problem does this solve, or what workflow would it improve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the feature you would like to see in HPW.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component Area
+      options:
+        - Core Engine (pure Rust, zero-deps)
+        - Cryptography / Post-Quantum
+        - Networking / TUN / Routing / WFP Kill Switch
+        - Desktop UI (Tauri v2) / System Tray
+        - Partner Kit (.hpwtheme, .hpwroute, crypt1)
+        - Packaging / Linux / macOS
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: References, benchmarks, RFCs, or screenshots.

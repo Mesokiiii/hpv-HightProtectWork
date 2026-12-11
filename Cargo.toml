@@ -2,7 +2,13 @@
 name = "new_hpw"
 version = "0.2.1"
 edition = "2021"
-description = "Zero-dependency low-level post-quantum hardened VPN/proxy engine in pure Rust"
+license = "MIT"
+readme = "README.md"
+description = "Zero-dependency low-level post-quantum hardened VPN/proxy client engine in pure Rust"
+homepage = "https://github.com/Mesokiiii/hpv-HightProtectWork"
+repository = "https://github.com/Mesokiiii/hpv-HightProtectWork"
+keywords = ["vpn", "proxy", "vless", "post-quantum", "xray"]
+categories = ["network-programming", "cryptography", "command-line-utilities"]
 
 [dependencies]
 # Strictly zero external crates: 100% pure Rust std + raw OS FFI.

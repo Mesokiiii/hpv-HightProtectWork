@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  invariants:
+    name: Architecture Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify zero external dependencies in root Cargo.toml
+        run: |
+          python3 - <<'PY'
+          import sys, tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          deps = data.get("dependencies", {})
+          if deps:
+              print(f"ERROR: Root Cargo.toml must have zero dependencies, found: {deps}", file=sys.stderr)
+              sys.exit(1)
+          print("OK: Root Cargo.toml has 0 external dependencies.")
+          PY
+
+      - name: Check modular file size guideline (<= 150 lines)
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          roots = [pathlib.Path("src"), pathlib.Path("ui/hpw-ui/src-tauri/src")]
+          over = []
+          count = 0
+          for root in roots:
+              if not root.exists():
+                  continue
+              for p in sorted(root.rglob("*.rs")):
+                  count += 1
+                  lines = len(p.read_text(encoding="utf-8").splitlines())
+                  if lines > 150:
+                      over.append((str(p), lines))
+          if over:
+              for path, n in over:
+                  print(f"::warning file={path}::{path} has {n} lines (guideline: <= 150)")
+          print(f"Checked {count} Rust source files ({len(over)} above 150-line guideline).")
+          PY
+
+  test-windows:
+    name: Test & Build (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/
+          key: ci-${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ci-${{ runner.os }}-cargo-
+
+      - name: Run core library unit tests
+        shell: pwsh
+        run: cargo test --lib
+
+      - name: Check all core binaries
+        shell: pwsh
+        run: cargo check --bins
+
+  test-linux:
+    name: Test & Build (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/
+          key: ci-${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ci-${{ runner.os }}-cargo-
+
+      - name: Run core library unit tests
+        run: cargo test --lib
+
+      - name: Check Linux core binaries
+        run: cargo check --bin new_hpw --bin hpwd

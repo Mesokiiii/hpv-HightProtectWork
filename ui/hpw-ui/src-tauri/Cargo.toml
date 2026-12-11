@@ -7,7 +7,9 @@
 name = "hpw-ui"
 version = "0.2.1"
 edition = "2021"
+license = "MIT"
 description = "Hardened ephemeral Tauri v2 frontend host for new_hpw"
+repository = "https://github.com/Mesokiiii/hpv-HightProtectWork"
 
 [lib]
 name = "hpw_ui_lib"

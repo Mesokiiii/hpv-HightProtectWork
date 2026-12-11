@@ -1,35 +1,109 @@
-<p align="center">
-  <b>English</b> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.zh-CN.md">简体中文</a>
-</p>
+<div align="center">
+
+<img src="assets/logo.png" alt="HPW Logo" width="112" height="112" />
 
 # HPW (`new_hpw`)
 
-Zero-dependency Rust **client shell (wrapper)** for proxy/tunnel cores with an isolated Tauri v2 desktop frontend, seamless A/B outbound switching, persistent Wintun TUN gateway, and post-quantum hybrid-signed auto-updates.
+**Zero-dependency pure-Rust proxy & VPN client shell** with an ephemeral Tauri v2 desktop UI, kernel-level WFP Kill Switch, persistent Wintun TUN gateway, seamless A/B switching, and post-quantum cryptography.
+
+<p>
+  <b>English</b> ·
+  <a href="README.ru.md">Русский</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Mesokiiii/hpv-HightProtectWork?style=for-the-badge&color=84cc16&labelColor=111815" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/releases">
+    <img src="https://img.shields.io/github/downloads/Mesokiiii/hpv-HightProtectWork/total?style=for-the-badge&color=22c55e&labelColor=111815" alt="Total Downloads" />
+  </a>
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Mesokiiii/hpv-HightProtectWork/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=111815" alt="CI Status" />
+  </a>
+  <img src="https://img.shields.io/badge/core%20deps-0%20crates-a3ff12?style=for-the-badge&labelColor=111815" alt="Zero Core Dependencies" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/Mesokiiii/hpv-HightProtectWork?style=for-the-badge&color=38bdf8&labelColor=111815" alt="MIT License" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-6366f1?style=for-the-badge&labelColor=111815" alt="Windows and Linux" />
+</p>
+
+<p>
+  <a href="#download">Download</a> ·
+  <a href="#why-hpw">Why HPW</a> ·
+  <a href="#supported-protocols--features">Protocols</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="partner-kit/README.md">Partner Kit</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="https://github.com/Mesokiiii/hpv-HightProtectWork/discussions">Discussions</a>
+</p>
+
+</div>
 
 > [!IMPORTANT]
-> **HPW is not a VPN service.** It is a client shell only — it does not provide, sell, or bundle any servers, subscriptions, or network access. The application works exclusively with configurations supplied by the user or third-party infrastructure.
+> **HPW is not a VPN service.** It is a client shell (wrapper) only — it does not provide, sell, or bundle any servers, subscriptions, or network access. The application works exclusively with configurations supplied by the user or third-party infrastructure.
+
+---
+
+## Why HPW?
+
+Most desktop proxy/VPN clients keep a heavy Electron or WebView process running permanently in RAM and depend on hundreds of third-party crates. **HPW (`new_hpw`)** is engineered from the ground up for minimal attack surface, zero leak windows, and near-zero background memory footprint:
+
+| Capability | HPW Engineering Standard |
+|---|---|
+| **Zero-Dependency Core** | Root `Cargo.toml` has an **empty `[dependencies]` table** (`std` + raw OS FFI only). The Tauri v2 UI lives in an isolated `[workspace]`. |
+| **0 B Idle UI RAM** | Closing the desktop window unloads WebView2 completely (`0 B` UI RAM) and hands off to a native Win32 tray binary (`hpw-tray.exe`, `< 1.5 MB` RAM) with single-click restore. |
+| **WFP Kernel Kill Switch & Lockdown** | Real Wintun `NET_LUID`, dual-stack IPv4/IPv6 + DNS/DoT/DoQ (53/853) + DHCP/NDP leak blocking, `xray.exe` AppId rules, atomic `replace_live` transitions, watchdog, and UI **Lockdown** banner. |
+| **Seamless A/B Switching & Wintun TUN** | Background daemon (`hpwd`) performs atomic outbound cutovers with native Xray-core TUN, Priority-0 **Telegram Guard**, DPI fragmentation, and self-healing `new_hpw net-heal`. |
+| **Post-Quantum Cryptography** | Pure-Rust `ML-KEM-1024` + `X25519` + `Dual-AEAD` hybrid tunnel and `Ed25519 + WOTS+/Merkle` signed auto-updates (`SHA3-512 + BLAKE3`, strict anti-downgrade SemVer). |
+| **Auditable Modular Codebase** | Strictly decomposed architecture (`<= 150` lines per `.rs` file) verified in CI with zero compiler warnings (`-D warnings`). |
+
+---
 
 ## Download
 
-Official release binaries are published at [GitHub Releases](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest):
+Official signed release binaries are published at **[GitHub Releases](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest)**:
 
-| Asset | Description |
-|---|---|
-| `hpw-setup-win64.exe` | Windows x64 self-extracting installer (UAC Administrator elevation, automatic `newhpw://` protocol registration, Desktop & Start Menu shortcuts) |
-| `hpw-win64-portable.zip` | Windows x64 portable archive (no installation required) |
-| `hpw-linux-x86_64.tar.gz` | Linux x86_64 static `musl` binaries (`new_hpw`, `hpwd`) |
-| `manifest.nhpwsig` | Post-Quantum hybrid-signed release manifest (`Ed25519` + `WOTS+/Merkle`) |
-| `SHA256SUMS.txt` | SHA-256 checksums for all release assets |
+| Asset | Platform | Description |
+|---|---|---|
+| [`hpw-setup-win64.exe`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/hpw-setup-win64.exe) | Windows x64 | Self-extracting installer & in-place upgrader (on-demand UAC, `newhpw://` protocol registration, Desktop & Start Menu shortcuts) |
+| [`hpw-win64-portable.zip`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/hpw-win64-portable.zip) | Windows x64 | Portable archive — extract and run `hpw-ui.exe` with no installation |
+| [`hpw-linux-x86_64.tar.gz`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest) | Linux x86_64 | Static `musl` binaries (`new_hpw`, `hpwd`) |
+| [`manifest.nhpwsig`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/manifest.nhpwsig) | All | Post-quantum hybrid-signed release manifest (`Ed25519` + `WOTS+/Merkle`) |
+| [`SHA256SUMS.txt`](https://github.com/Mesokiiii/hpv-HightProtectWork/releases/latest/download/SHA256SUMS.txt) | All | SHA-256 checksums for all release assets |
+
+---
+
+## Supported Protocols & Features
+
+- **Proxy & Anti-Censorship Protocols:** `VLESS` (TCP / XHTTP / gRPC / WebSocket / **XTLS Reality**), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`
+- **Native Post-Quantum Hybrid Mode:** `X25519 + ML-KEM-1024 + Dual-AEAD` implemented in pure zero-dependency Rust
+- **Tunnel & Routing:** Native Xray-core TUN (`wintun.dll`), System Proxy mode, split routing (`geoip` / `geosite` / signed `.hpwroute`), Priority-0 Telegram Guard, LAN bypass, DPI fragmentation, custom DNS & MTU
+- **Leak Protection:** Windows Filtering Platform (WFP) kernel-level Kill Switch with atomic server switching (`replace_live`) and crash-safe **Lockdown** mode
+- **Provider & Partner Ecosystem ([`partner-kit/`](partner-kit/README.md)):** Ready-to-use integration for **Remnawave, Marzban, PasarGuard, and 3x-ui** with encrypted signed `HPW-Crypt v1` deep-links (`newhpw://crypt1/`), CSS/SVG sandboxed `.hpwtheme` themes, signed `.hpwroute` rulesets, and per-provider unlinkable scoped HWID authentication
+
+---
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    UI["hpw-ui.exe (Tauri v2, 0 B idle RAM)"] -->|"Named Pipe IPC (MIC SACL)"| Daemon["hpwd (Zero-Dep Rust Daemon)"]
+    Tray["hpw-tray.exe (Win32, < 1.5 MB RAM)"] -->|"Named Pipe IPC"| Daemon
+    CLI["new_hpw CLI"] --> Daemon
+    Daemon -->|"Atomic replace_live"| WFP["WFP Kill Switch & Lockdown"]
+    Daemon -->|"A/B Outbound Switch"| Core["Xray-core TUN / Native PQ Tunnel"]
+    Core -->|"Persistent Wintun"| Net["Encrypted Outbound"]
+    Updater["PQ Auto-Updater (Ed25519 + WOTS+/Merkle)"] -->|"SFX Verify & Upgrade"| Daemon
+```
+
 - **Zero-Dependency Core Engine:** Root `Cargo.toml` has an empty `[dependencies]` table (`std` + raw OS FFI only). The Tauri v2 desktop UI (`ui/hpw-ui/src-tauri`) is isolated in its own `[workspace]` so UI crates never pollute the core engine.
-- **Seamless A/B Switching & Persistent Wintun TUN Gateway:** Background daemon (`hpwd`) manages atomic A/B outbound cutovers and keeps the `wintun.dll` TUN interface and routing table stable across server switches, with self-healing crash/network recovery (`new_hpw net-heal`).
-- **Supported Protocols:** VLESS (TCP / XHTTP / gRPC / WS / Reality), VMess, Trojan, Shadowsocks, and Hysteria2, alongside a native post-quantum hybrid tunnel mode (`X25519 + ML-KEM-1024 + Dual-AEAD`).
-- **Post-Quantum Hybrid-Signed Auto-Updater:** Release manifests are signed with `Ed25519 + WOTS+/Merkle`, pinned to a compile-time trust anchor, verified with dual `SHA3-512 + BLAKE3` asset digests and strict anti-downgrade SemVer policy. Windows upgrades execute via a self-contained SFX runner so future architecture changes remain upgradable in place.
-- **Provider Ecosystem ([`partner-kit/`](partner-kit/README.md)):** Encrypted, signed `HPW-Crypt v1` onboarding deep-links (`newhpw://crypt1/`), signed `.hpwtheme` CSS/SVG sandbox bundles, signed `.hpwroute` split-routing rulesets, and per-provider unlinkable scoped device authentication (HWID).
+- **Hardened IPC & Least Privilege:** `hpw-ui.exe` and `hpwd.exe` run as `asInvoker` with on-demand `runas` elevation only when needed for TUN/Kill Switch, communicating over Named Pipes protected by a Medium-IL MIC SACL (`S:(ML;;NW;;;ME)`).
+- **Post-Quantum Hybrid-Signed Auto-Updater:** Release manifests are signed with `Ed25519 + WOTS+/Merkle`, pinned to a compile-time trust anchor, verified with dual `SHA3-512 + BLAKE3` asset digests and strict anti-downgrade SemVer policy. Windows upgrades execute via a self-contained SFX runner so future architecture changes remain upgradable in place while preserving user data.
+
+---
 
 ## Build from Source
 
@@ -58,7 +132,12 @@ cargo test --lib
 cargo build --release --target x86_64-unknown-linux-musl --bin new_hpw --bin hpwd
 ```
 
+---
+
 ## Signing & Releases
+
+<details>
+<summary><strong>Local Windows SFX Packaging, Post-Quantum Manifest Signing & GitHub Actions Secrets</strong></summary>
 
 ### Local Windows SFX & Portable Packaging
 
@@ -88,9 +167,9 @@ new_hpw release keygen --out /path/to/hpw_release_key.json
 # Sign release manifest
 new_hpw release sign \
   --key /path/to/hpw_release_key.json \
-  --version 0.1.0 \
+  --version 0.2.1 \
   --channel stable \
-  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.1.0" \
+  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.2.1" \
   --asset release_out/hpw-setup-win64.exe \
   --asset release_out/hpw-win64-portable.zip \
   --asset release_out/hpw-linux-x86_64.tar.gz \
@@ -99,23 +178,40 @@ new_hpw release sign \
 
 ### Automated GitHub Actions Releases
 
-Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering the **Release** workflow manually (`workflow_dispatch` with a `version` input) builds Windows and Linux artifacts and publishes a GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Pushing a version tag (`git tag v0.2.1 && git push origin v0.2.1`) or triggering the **Release** workflow manually (`workflow_dispatch` with a `version` input) builds Windows and Linux artifacts and publishes a GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
-Configure the following optional repository secrets to enable automated signing in CI:
-
-| Secret | Purpose |
+| Optional CI Secret | Purpose |
 |---|---|
-| `WINDOWS_CERT_PFX_B64` | Base64-encoded CA Authenticode `.pfx` certificate (enables `signtool.exe` signing of staged EXEs and the final `hpw-setup-win64.exe` installer) |
+| `WINDOWS_CERT_PFX_B64` | Base64-encoded CA Authenticode `.pfx` certificate (enables `signtool.exe` signing of staged EXEs and `hpw-setup-win64.exe`) |
 | `WINDOWS_CERT_PASSWORD` | Password for `WINDOWS_CERT_PFX_B64` |
 | `HPW_RELEASE_KEY_JSON` | Hybrid `Ed25519 + WOTS+/Merkle` release signing key JSON (enables automatic `manifest.nhpwsig` generation and upload) |
 
-## Contributing
+</details>
 
-Contributions are very welcome — especially from **cryptographers, security auditors, and low-level systems engineers**.
+---
 
-Areas where help is particularly valuable:
-- **Cryptography & Security Audits:** independent review of the pure-Rust `ML-KEM-1024`, `X25519`, `Ed25519`, `WOTS+/Merkle`, `Dual-AEAD`, and `HPW-Crypt v1` implementations, constant-time analysis, side-channel resistance, and fuzzing.
+## Contributing & Security
+
+Contributions are very welcome — especially from **cryptographers, security auditors, and low-level Rust systems engineers**.
+
+- **Cryptography & Security Audits:** independent review of our pure-Rust `ML-KEM-1024`, `X25519`, `Ed25519`, `WOTS+/Merkle`, `Dual-AEAD`, and `HPW-Crypt v1` implementations, constant-time analysis, side-channel resistance, and fuzzing.
 - **Networking & Transport:** low-latency TUN/relay optimizations, DPI-resistant transports, Linux `nftables`/routing, and protocol interoperability.
 - **Cross-Platform & UI:** Linux/macOS packaging, accessibility, and localization.
 
-Feel free to open an [Issue](https://github.com/Mesokiiii/hpv-HightProtectWork/issues) or submit a Pull Request. Keep the root core crate strictly zero-dependency (`[dependencies]` empty) and modular (`<= 150` lines per `.rs` file).
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a Pull Request, check [`CHANGELOG.md`](CHANGELOG.md) for release history, and report security issues privately per [`SECURITY.md`](SECURITY.md).
+
+---
+
+## Star History
+
+<div align="center">
+  <a href="https://star-history.com/#Mesokiiii/hpv-HightProtectWork&Date">
+    <img src="https://api.star-history.com/svg?repos=Mesokiiii/hpv-HightProtectWork&type=Date" alt="Star History Chart" width="680" />
+  </a>
+</div>
+
+---
+
+## License
+
+Released under the **[MIT License](LICENSE)**. If you find HPW useful, consider giving the repository a ⭐!
