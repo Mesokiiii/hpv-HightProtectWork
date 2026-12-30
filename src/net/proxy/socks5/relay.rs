@@ -1,9 +1,11 @@
 //! High-throughput bidirectional TCP relay with 16 KB cache-aligned buffers.
 
+use std::alloc::{alloc_zeroed, handle_alloc_error, Layout};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::thread;
 
+use super::relay_dpi::read_initial_for_dpi;
 use crate::net::proxy::dpi::{write_with_dpi_bypass, FragmentPolicy};
 
 /// Size of each per-direction relay copy buffer (16 KiB, fits cleanly in L1d).
@@ -14,8 +16,15 @@ struct AlignedRelayBuf([u8; RELAY_BUF_SIZE]);
 
 impl AlignedRelayBuf {
     #[inline]
-    fn new() -> Self {
-        Self([0u8; RELAY_BUF_SIZE])
+    fn new_boxed() -> Box<Self> {
+        let layout = Layout::new::<Self>();
+        // SAFETY: `AlignedRelayBuf` is a plain byte array with all-zero valid state.
+        let raw = unsafe { alloc_zeroed(layout) as *mut Self };
+        if raw.is_null() {
+            handle_alloc_error(layout);
+        }
+        // SAFETY: `raw` is non-null, 64-byte aligned, exclusively owned, and zeroed.
+        unsafe { Box::from_raw(raw) }
     }
 }
 
@@ -73,9 +82,17 @@ fn copy_half(
     dst: &mut TcpStream,
     first_dpi: Option<&FragmentPolicy>,
 ) -> io::Result<u64> {
-    let mut buf = AlignedRelayBuf::new();
+    let mut buf = AlignedRelayBuf::new_boxed();
     let mut total: u64 = 0;
-    let mut policy = first_dpi;
+
+    if let Some(p) = first_dpi {
+        let n = read_initial_for_dpi(src, dst, &mut buf.0)?;
+        if n == 0 {
+            shutdown_write_best_effort(dst);
+            return Ok(0);
+        }
+        total = total.wrapping_add(write_with_dpi_bypass(dst, &buf.0[..n], p)? as u64);
+    }
 
     loop {
         let n = match src.read(&mut buf.0) {
@@ -83,18 +100,13 @@ fn copy_half(
             Ok(n) => n,
             Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => {
-                shutdown_write_best_effort(dst);
+                let _ = src.shutdown(Shutdown::Both);
+                let _ = dst.shutdown(Shutdown::Both);
                 return Err(e);
             }
         };
-
-        let written = if let Some(p) = policy.take() {
-            write_with_dpi_bypass(dst, &buf.0[..n], p)?
-        } else {
-            write_all_retry(dst, &buf.0[..n])?;
-            n
-        };
-        total = total.wrapping_add(written as u64);
+        write_all_retry(dst, &buf.0[..n])?;
+        total = total.wrapping_add(n as u64);
     }
 
     shutdown_write_best_effort(dst);

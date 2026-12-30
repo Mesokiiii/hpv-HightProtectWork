@@ -108,3 +108,21 @@ fn ed25519_rejects_forged_and_non_canonical() {
     bad_pk[31] = 0x7f;
     assert!(!ops::verify(&Ed25519Public(bad_pk), msg, &Ed25519Sig(sig.0)));
 }
+
+#[test]
+fn ed25519_rejects_small_order_public_keys() {
+    // Identity (0, 1): forged R = O, S = 0 satisfies [0]B - [k]O = O unless rejected.
+    let mut id_pk = [0u8; 32];
+    id_pk[0] = 1;
+    let mut forged = [0u8; 64];
+    forged[0] = 1;
+    assert!(!ops::verify(&Ed25519Public(id_pk), b"any-msg", &Ed25519Sig(forged)));
+
+    // Order-2 point (0, p - 1) and order-4 point (sqrt(-1), 0).
+    let mut ord2 = [0xffu8; 32];
+    ord2[0] = 0xec;
+    ord2[31] = 0x7f;
+    let ord4 = [0u8; 32];
+    assert!(!ops::verify(&Ed25519Public(ord2), b"any-msg", &Ed25519Sig(forged)));
+    assert!(!ops::verify(&Ed25519Public(ord4), b"any-msg", &Ed25519Sig(forged)));
+}

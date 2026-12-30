@@ -14,7 +14,7 @@ use super::{
     aesni::{aes256_encrypt_block_aesni, expand_key_256_aesni},
     ghash_clmul_8x::precompute_h_powers_8x,
 };
-use super::gcm_scalar::{rk_to_bytes, scalar_open, scalar_seal};
+use super::gcm_scalar::{check_gcm_lens, rk_to_bytes, scalar_open, scalar_seal};
 use super::keysched::{aes256_encrypt_block, Aes256RoundKeys};
 use crate::crypto::symmetric::AeadError;
 use crate::lowlevel::memory::zeroize::Zeroize;
@@ -101,6 +101,7 @@ impl Aes256Gcm {
     /// Encrypts `buf` in-place under `nonce` and `aad`, returning the 16-byte GCM tag.
     #[inline]
     pub fn seal_in_place(&self, nonce: &[u8; 12], aad: &[u8], buf: &mut [u8]) -> [u8; 16] {
+        check_gcm_lens(aad.len(), buf.len());
         #[cfg(target_arch = "x86_64")]
         match self.hw_mode {
             MODE_VAES_8X => return unsafe { aes256_gcm_seal_vaes(&self.rk_hw, &self.h_pow, &self.h_mid, nonce, 2, aad, buf) },
@@ -115,6 +116,7 @@ impl Aes256Gcm {
     pub fn open_in_place(
         &self, nonce: &[u8; 12], aad: &[u8], buf: &mut [u8], tag: &[u8; 16],
     ) -> Result<(), AeadError> {
+        check_gcm_lens(aad.len(), buf.len());
         #[cfg(target_arch = "x86_64")]
         match self.hw_mode {
             MODE_VAES_8X => return unsafe { aes256_gcm_open_vaes(&self.rk_hw, &self.h_pow, &self.h_mid, nonce, 2, aad, buf, tag) },

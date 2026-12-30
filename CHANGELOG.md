@@ -4,6 +4,19 @@ All notable changes to **HPW (`new_hpw`)** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Full i18n Localization (`ru` / `en` / `zh-CN`):** 504 translated UI keys per language across 10 modular dictionaries (`<= 150` lines each), live zero-reload switching, localized pluralization, byte/speed/expiry formatting, and tray tooltips.
+- **Quick "Bypass RU" Toggle:** One-click pill button (`Без RU` / `Bypass RU` / `绕过 RU`) on the main Connect screen switching `routingPreset` between `ru-direct` and `all`, plus a Settings toggle (`showRuBypassToggle`, default on) to hide or show it.
+- **Live Traffic Telemetry & HWID Details:** Real-time `RX` / `TX` counters, current speed, and active connections in the Connect card; `hwidActive`/`hwidLimit` and `hwidResetUrl` inside `#hwidModal`; target host tooltips on subscription links.
+- **Server-Side Import Preview:** Added `preview_import_uri` Tauri command and redacted `PendingImportDto` vault so raw URI credentials stay out of WebView.
+
+### Security & Fixes
+- **Comprehensive Audit Hardening:** Closed critical/high issues across GitHub Actions (`release.yml` script injection, WOTS+ stateless guard, archive SHA-256/Authenticode checks), Xray raw config sanitizer (strict ASCII allowlist against Unicode SimpleFold, `masterKeyLog`/`dialerProxy`/cycle/reserved-tag/inboundTag bypasses, DNS/balancer SSRF, TUN `::/0` leak block, Windows Job Object), WAL/Store (`append` rollback, tombstone ordering, `MAX_FIELD_LEN`, `route_bundle`), OS Net (WFP `CLEAR_ACTION_RIGHT`, scoped DHCPv4/NDP, `nftables` DNS/DoT ordering, `ProxyGuard::drop` restore, `NetHeal` safety, `tun_os` validation), Runtime/OS (page-isolated `LockedSecret`, sound `SpscRing`, `EventLoop` Shutdown delivery, `WINHTTP_OPTION_REDIRECT_POLICY` fix), Crypto (`FLAG_REKEY` DoS, `open_padded` `seq`, `MlKem1024Dk` FIPS 203 check, WOTS+ `used_mask` & CT signing, Ed25519 small-order rejection), Net/Routing (Wintun Authenticode/bounds, NAT fragmentation/FIFO/CSPRNG, HTTP smuggling, `geoip` prefix overflow, `::ffff:` CIDR matching), IPC (Named Pipe ACL/SQOS, Unix UDS/session key, `JsonVal::Float`/dup-key/NUL validation), Protocol/Updater (SSRF/DNS rebinding, `curl -q`, strict percent-decoding, PE `checked_add` + `WIN_CERTIFICATE`, atomic staging/rollback), Daemon/Binaries (`hpw-setup` ZIP overlap + image-path stop, atomic `sub_import`, `ReloadRoutes`, `secret_redact` IPv6), Theme Sandbox (CSS `var()`/`cross-fade()`/locks, strict SVG/PNG/WebP/WOFF2), Legacy Win32 UI (`Rc<RefCell>` + `catch_unwind`), and Tauri (`ping_probe` UTF-8/HTTPS/SSRF, `security-locks.css`).
+- **Linux CI Compatibility:** Fixed `setsockopt` `extern` signature consistency (`*const c_void`) and unused `resolve_interface_alias` import on non-Windows targets.
+- **Verification:** `413/413` Rust unit/integration tests pass (`393` root + `20` Tauri), `0` warnings, `0` files over `150` lines.
+
 ## [0.2.1] - 2026-12-10
 
 ### Added
@@ -22,17 +35,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added Medium-IL MIC SACL (`S:(ML;;NW;;;ME)`) to Named Pipe IPC and session key handling.
 - Switched `hpw-ui.exe` and `hpwd.exe` manifests to `asInvoker` with on-demand `runas` elevation only when required for TUN / Kill Switch.
 - Improved `hpw-tray` (`tun_mode` persistence, `TUN_NEEDS_ADMIN`, `WM_TASKBARCREATED` icon recovery) and accurate `NetHeal` reporting.
-- Verified 727 Rust files strictly `<= 150` lines and `381/381` unit tests passing with `-D warnings`.
+- Historical note (0.2.0): at release time, 727 Rust files met the `<= 150`-line target with `381/381` unit tests passing under `-D warnings`. Current CI enforces `<= 150` lines as a hard error across `src/` and `ui/hpw-ui/src-tauri/src/`.
 
 ## [0.1.0] - 2026-12-09
 
 ### Added
 - Initial public release of the zero-dependency pure-Rust proxy/VPN client shell (`new_hpw`, `hpwd`, `hpw-tray`, `hpw-setup-stub`) and isolated Tauri v2 desktop frontend (`hpw-ui`).
-- Multi-protocol support: VLESS (TCP / XHTTP / gRPC / WS / Reality), VMess, Trojan, Shadowsocks, Hysteria2, and native post-quantum hybrid tunnel (`X25519 + ML-KEM-1024 + Dual-AEAD`).
+- Active transport via Xray-core (`VLESS` TCP / XHTTP / gRPC / WS / Reality, `VMess`, `Trojan`, `Shadowsocks`); URI parsing added for `WireGuard`, `Hysteria2`, and `PqNative` (client tunnel launch planned/not yet enabled). Experimental PQ handshake/mux-echo daemon via `new_hpw --serve` (`X25519 + ML-KEM-1024 + Dual-AEAD`).
 - Seamless A/B outbound switching and persistent Wintun TUN gateway with `new_hpw net-heal`.
-- Post-quantum hybrid-signed auto-updater (`Ed25519 + WOTS+/Merkle`, dual `SHA3-512 + BLAKE3` digests, anti-downgrade SemVer) and Windows self-extracting SFX installer.
-- Provider ecosystem (`partner-kit/`): encrypted/signed `newhpw://crypt1/` onboarding links, sandboxed `.hpwtheme` CSS/SVG bundles, signed `.hpwroute` split-routing rulesets, and scoped unlinkable HWID auth.
+- Post-quantum hybrid-signed auto-updater (`Ed25519 + WOTS+/Merkle`, dual `SHA3-512 + BLAKE3` digests, anti-downgrade SemVer; offline stateful signing required for `WOTS+` keys) and Windows self-extracting SFX installer.
+- Provider ecosystem (`partner-kit/`): `newhpw://crypt1/` onboarding links (Tier A obfuscation + Ed25519 authenticity; Tier B PQ encryption for subscription payloads), sandboxed `.hpwtheme` CSS/SVG bundles, signed `.hpwroute` split-routing rulesets, and scoped unlinkable HWID auth.
 
+[0.3.0]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.3.0
 [0.2.1]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.1.0

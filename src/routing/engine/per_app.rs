@@ -74,7 +74,7 @@ impl PerAppMatcher {
     pub fn decide(&self, exe_name: &str) -> Option<RouteAction> {
         let base = extract_basename(exe_name);
         if base.is_empty() {
-            return None;
+            return matches!(self.mode, PerAppMode::OnlyListed).then_some(RouteAction::Direct);
         }
         let entry = self.find_entry(base).map(|i| &self.entries[i]);
         if let Some(act) = entry.and_then(|e| e.override_action) {

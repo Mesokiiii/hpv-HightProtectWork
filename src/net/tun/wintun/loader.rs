@@ -9,6 +9,8 @@ use core::ptr;
 use std::sync::Arc;
 
 use super::ffi::{WintunApi, WintunAdapterHandle};
+#[cfg(windows)]
+use super::loader_path::resolve_trusted_dll_path;
 use crate::net::tun::TunError;
 #[cfg(windows)]
 use crate::os::win32::ffi::constants::{
@@ -59,13 +61,10 @@ impl WintunLib {
         }
         #[cfg(windows)]
         {
-            let wide = to_wide_null(path);
-            let flags = if path.contains('\\') || path.contains('/') {
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-            } else {
-                LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-            };
-            // SAFETY: `wide` is NUL-terminated UTF-16; `hFile` must be null per Win32 spec.
+            let trusted_path = resolve_trusted_dll_path(path)?;
+            let wide = to_wide_null(&trusted_path);
+            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+            // SAFETY: `wide` is a canonical local Authenticode-verified NUL-terminated UTF-16 path.
             let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), flags) };
             if module.is_null() {
                 return Err(TunError::DllNotFound);

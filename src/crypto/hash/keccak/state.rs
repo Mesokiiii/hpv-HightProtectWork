@@ -5,6 +5,8 @@
 //! per round (80% reduction, 480 NOTs saved per permutation) with zero array
 //! indexing and constant-time branchless execution.
 
+use crate::lowlevel::memory::zeroize::Zeroize;
+
 /// Number of Keccak-f[1600] rounds defined by FIPS 202.
 pub const ROUNDS: usize = 24;
 
@@ -119,8 +121,9 @@ pub(crate) fn keccak_f1600_scalar(state: &mut [u64; 25]) {
 
     let mut r = 0usize;
     while r < ROUNDS {
-        let e = round_lc(a, RC[r]);
+        let mut e = round_lc(a, RC[r]);
         a = round_lc(e, RC[r + 1]);
+        e.zeroize();
         r += 2;
     }
 
@@ -131,6 +134,7 @@ pub(crate) fn keccak_f1600_scalar(state: &mut [u64; 25]) {
     a[17] = !a[17];
     a[22] = !a[22];
     *state = a;
+    a.zeroize();
 }
 
 /// Applies the full 24-round Keccak-f[1600] permutation in-place (BMI1/2 or scalar).

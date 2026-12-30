@@ -2,6 +2,7 @@
 
 pub mod github;
 pub mod staging;
+pub(crate) mod staging_fs;
 
 pub use github::{
     compare_release_tags, is_tag_newer, validate_release_url, AllowedUpstream, ReleaseTag,

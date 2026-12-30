@@ -5,6 +5,8 @@ use std::io;
 #[cfg(target_os = "linux")]
 use super::device::if_name_to_index;
 use super::netlink::{build_addr_v4, build_link_up_mtu, build_route_v4};
+#[cfg(target_os = "linux")]
+use super::socket::apply_netlink_best_effort;
 pub use super::socket::apply_netlink_messages;
 
 /// Declarative split-default VPN routing plan (`0.0.0.0/1` + `128.0.0.0/1` + `/32` server bypass).
@@ -72,10 +74,12 @@ impl LinuxRouteGuard {
     /// Apply `plan` for `tun_ifindex` and arm automatic rollback on `Drop`.
     pub fn apply(plan: &LinuxRoutePlan, tun_ifindex: u32) -> Result<Self, io::Error> {
         let apply_msgs = plan.build_apply_messages(tun_ifindex, 1);
-        let rollback_msgs = plan.build_rollback_messages(tun_ifindex, 100);
+        let mut rollback_msgs = plan.build_rollback_messages(tun_ifindex, 100);
+        let del_seq = 100u32.wrapping_add(rollback_msgs.len() as u32);
+        rollback_msgs.push(build_addr_v4(del_seq, tun_ifindex, plan.tun_ip, plan.tun_prefix, true));
         if let Err(e) = apply_netlink_messages(&apply_msgs) {
             #[cfg(target_os = "linux")]
-            let _ = apply_netlink_messages(&rollback_msgs);
+            apply_netlink_best_effort(&rollback_msgs);
             return Err(e);
         }
         Ok(Self { rollback_msgs, armed: true })
@@ -121,7 +125,7 @@ impl Drop for LinuxRouteGuard {
     fn drop(&mut self) {
         if self.armed && !self.rollback_msgs.is_empty() {
             #[cfg(target_os = "linux")]
-            let _ = apply_netlink_messages(&self.rollback_msgs);
+            apply_netlink_best_effort(&self.rollback_msgs);
         }
     }
 }

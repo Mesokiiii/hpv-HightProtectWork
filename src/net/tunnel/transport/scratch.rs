@@ -33,9 +33,19 @@ impl TunnelScratch {
 
 impl Drop for TunnelScratch {
     fn drop(&mut self) {
+        zeroize_slice(&mut self.tx_wire);
+        zeroize_slice(&mut self.rx_wire);
         zeroize_slice(&mut self.rx_plain);
         zeroize_slice(&mut self.pad_entropy);
-        zeroize_slice(&mut self.mux_buf);
+        let cap = self.mux_buf.capacity();
+        if cap > 0 {
+            let ptr = self.mux_buf.as_mut_ptr();
+            // SAFETY: Zeroes full allocated byte capacity (including spare) without aliasing `&mut [u8]`.
+            for i in 0..cap {
+                unsafe { core::ptr::write_volatile(ptr.add(i), 0u8) };
+            }
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 

@@ -3,6 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::updater::core_mgr::staging_fs::{
+    apply_exec_mode, file_mode_of, symlink_meta_opt, sync_parent_dir,
+};
 use crate::updater::error::UpdateError;
 use crate::updater::manifest::format::SemVer;
 use crate::updater::manifest::verify::verify_asset_file;
@@ -24,12 +27,6 @@ pub struct DownloadedUpdate {
 }
 
 /// Downloads, PQ+Ed25519 verifies, dual-hash validates, and stages the platform update asset.
-///
-/// Enforces:
-/// 1. Strict `https://` + allowlisted host validation across all redirect hops.
-/// 2. Mandatory Hybrid Ed25519 + WOTS+/Merkle signature check and SemVer anti-downgrade.
-/// 3. Exact byte length, constant-time SHA3-512 + BLAKE3 dual-hash, and PE64/ELF64 checks.
-/// 4. Atomic `.tmp` -> `.staged` -> `<asset.name>` placement with post-rename disk re-verification.
 pub fn download_and_stage_update(
     manifest_url: &str,
     stage_dir: &Path,
@@ -51,13 +48,24 @@ pub fn download_and_stage_update(
     let staged = verify_and_stage_artifact(&manifest, asset_idx, &bytes, stage_dir)?;
 
     let final_path = stage_dir.join(&asset.name);
-    if final_path.exists() {
-        let _ = fs::remove_file(&final_path);
+    let prev_mode = if let Some(meta) = symlink_meta_opt(&final_path)? {
+        if !meta.file_type().is_file() {
+            let _ = fs::remove_file(&staged.path);
+            return Err(UpdateError::InvalidAsset("final path is not a regular file"));
+        }
+        file_mode_of(&meta)
+    } else {
+        None
+    };
+    if let Err(err) = apply_exec_mode(&staged.path, prev_mode) {
+        let _ = fs::remove_file(&staged.path);
+        return Err(err);
     }
     if let Err(err) = fs::rename(&staged.path, &final_path) {
         let _ = fs::remove_file(&staged.path);
         return Err(UpdateError::from(err));
     }
+    sync_parent_dir(&final_path);
     if let Err(err) = verify_asset_file(&final_path, asset) {
         let _ = fs::remove_file(&final_path);
         return Err(err);

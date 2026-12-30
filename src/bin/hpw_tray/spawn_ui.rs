@@ -89,13 +89,12 @@ fn spawn_ui_inner(session_id: &str, key_dir: &Path, deep_link: Option<&str>) -> 
 
     if target.is_fallback_gui {
         cmd.arg("--gui");
-    } else {
-        cmd.arg("--session").arg(session_id);
-        cmd.arg("--key-dir").arg(key_dir);
-        if let Some(uri) = deep_link {
-            validate_deep_link_arg(uri)?;
-            cmd.arg("--deep-link").arg(uri);
-        }
+    }
+    cmd.arg("--session").arg(session_id);
+    cmd.arg("--key-dir").arg(key_dir);
+    if let Some(uri) = deep_link {
+        validate_deep_link_arg(uri)?;
+        cmd.arg("--deep-link").arg(uri);
     }
 
     cmd.stdin(Stdio::null())
@@ -135,8 +134,8 @@ fn verified_sibling_file(canon_dir: &Path, filename: &str) -> Result<Option<Path
 }
 
 fn validate_deep_link_arg(uri: &str) -> Result<(), String> {
-    if uri.is_empty() || uri.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err("invalid deep-link URI (empty or control character)".to_string());
+    if uri.is_empty() || uri.starts_with('-') || uri.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err("invalid deep-link URI (empty, leading '-', or control character)".to_string());
     }
     Ok(())
 }

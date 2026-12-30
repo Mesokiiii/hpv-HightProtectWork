@@ -7,8 +7,7 @@ use new_hpw::os::net::resilience::heal::HealReport;
 use new_hpw::protocol::ServerProfile;
 use serde::{Deserialize, Serialize};
 
-use crate::deep_link::PendingImport;
-
+pub use crate::deep_link_dto::PendingImportDto;
 pub use super::dto_sub::SubscriptionDto;
 pub use super::dto_theme_upd::{PqUpdatePayload, ThemeAssetInput, ThemeItem, ThemeSwitchResult};
 pub use super::settings_dto::{ExportConfigDto, PingResultDto, RouteRuleDto, UiSettingsDto};
@@ -100,7 +99,7 @@ pub struct DashboardPayload {
     pub active_theme_url: String,
     pub themes: Vec<ThemeItem>,
     pub pq_update: PqUpdatePayload,
-    pub pending_import: Option<PendingImport>,
+    pub pending_import: Option<PendingImportDto>,
     pub last_message: String,
 }
 

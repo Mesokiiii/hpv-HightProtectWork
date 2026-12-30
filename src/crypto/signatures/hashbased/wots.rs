@@ -87,17 +87,22 @@ pub(crate) fn wots_pk_4_leaves(
                 chain_in[lane][38] = step;
                 chain_in[lane][39..71].copy_from_slice(&cur[lane]);
             }
-            cur = shake256_x4_fixed::<CHAIN_IN_LEN, 32>(&chain_in);
+            let next = shake256_x4_fixed::<CHAIN_IN_LEN, 32>(&chain_in);
+            cur.zeroize();
+            cur = next;
         }
         let off = 37 + chain_idx * WOTS_N;
         for lane in 0..4 {
             pk_bufs[lane][off..off + WOTS_N].copy_from_slice(&cur[lane]);
         }
+        cur.zeroize();
     }
 
     prf_in.zeroize();
     chain_in.zeroize();
-    shake256_x4_fixed::<PK_BUF_LEN, 32>(&pk_bufs)
+    let out = shake256_x4_fixed::<PK_BUF_LEN, 32>(&pk_bufs);
+    pk_bufs.zeroize();
+    out
 }
 
 /// Derives the compressed 32-byte WOTS+ leaf public key for `leaf_idx`.
@@ -117,10 +122,8 @@ pub fn wots_sign(
     msg_digest: &[u8; 32],
 ) -> [[u8; 32]; WOTS_LEN] {
     let digits = msg_to_digits(msg_digest);
-    let mut sig = derive_sk_all_x4(sk_seed, pub_seed, leaf_idx);
-    let starts = [0u8; WOTS_LEN];
-    chain_batch_x4(&mut sig, &starts, &digits, pub_seed, leaf_idx);
-    sig
+    let sk = derive_sk_all_x4(sk_seed, pub_seed, leaf_idx);
+    super::wots_sign::sign_chains_ct_x4(sk, &digits, pub_seed, leaf_idx)
 }
 
 /// Recovers the compressed 32-byte WOTS+ leaf public key from a signature and digest.

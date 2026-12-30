@@ -88,13 +88,21 @@ impl ServerProfile {
         ]);
     }
 
-    /// Securely wipes credential fields in memory via volatile writes + fence.
+    /// Securely wipes credential and endpoint metadata fields in memory via volatile writes + fence.
     pub fn zeroize_secrets(&mut self) {
-        zeroize_string(&mut self.secret);
+        zeroize_string(&mut self.id);
+        zeroize_string(&mut self.name);
+        zeroize_string(&mut self.host);
         zeroize_string(&mut self.uuid_or_user);
+        zeroize_string(&mut self.secret);
+        zeroize_string(&mut self.sni);
         zeroize_string(&mut self.pbk);
         zeroize_string(&mut self.sid);
-        for (_, v) in &mut self.extra_params {
+        zeroize_string(&mut self.fp);
+        zeroize_string(&mut self.path);
+        zeroize_string(&mut self.alpn);
+        for (k, v) in &mut self.extra_params {
+            zeroize_string(k);
             zeroize_string(v);
         }
     }

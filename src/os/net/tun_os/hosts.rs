@@ -93,13 +93,24 @@ fn is_placeholder_host(host: &str) -> bool {
     host.is_empty()
         || host.eq_ignore_ascii_case("multi-outbound")
         || host.eq_ignore_ascii_case("xray-json")
-        || host == "0.0.0.0"
+        || matches!(host, "0.0.0.0" | "127.0.0.1" | "::" | "::1")
+        || host.contains('[')
+        || host.contains(']')
 }
 
 fn strip_endpoint_port(endpoint: &str) -> &str {
     let trimmed = endpoint.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
-        return rest.split_once(']').map_or(trimmed, |(inner, _)| inner);
+        return match rest.split_once(']') {
+            Some((inner, after))
+                if (after.is_empty() || after.starts_with(':'))
+                    && !inner.is_empty()
+                    && !inner.contains('[') =>
+            {
+                inner
+            }
+            _ => trimmed,
+        };
     }
     if let Some((host, port)) = trimmed.rsplit_once(':') {
         if !host.contains(':') && !port.is_empty() {

@@ -18,10 +18,18 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use crate::ipc::IpcError;
 
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+compile_error!("Linux SOL_SOCKET/SO_PEERCRED/O_NOFOLLOW constants are only defined for x86_64 and aarch64");
+
 /// Linux `SOL_SOCKET` level constant (x86_64 and aarch64).
 pub const SOL_SOCKET: i32 = 1;
 /// Linux `SO_PEERCRED` socket option (x86_64 and aarch64).
 pub const SO_PEERCRED: i32 = 17;
+/// Linux `O_NOFOLLOW` open flag (differs between x86_64 and aarch64).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const O_NOFOLLOW: i32 = 0o0040_0000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const O_NOFOLLOW: i32 = 0o0010_0000;
 /// Kernel `sockaddr_un.sun_path` capacity including trailing NUL byte.
 pub const UNIX_PATH_MAX: usize = 108;
 /// Maximum valid UTF-8 path length in bytes (excluding NUL terminator).

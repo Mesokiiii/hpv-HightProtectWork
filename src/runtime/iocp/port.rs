@@ -78,7 +78,10 @@ impl CompletionPort {
         let (mut total, mut wait) = (0, timeout_ms);
         while total < out.len() {
             let chunk = (out.len() - total).min(EVENT_BATCH_SIZE);
-            let removed = poll_iocp_batch(self.handle.as_raw(), wait, &mut raw[..chunk])?;
+            let removed = match poll_iocp_batch(self.handle.as_raw(), wait, &mut raw[..chunk]) {
+                Ok(n) => n,
+                Err(err) => return if total > 0 { Ok(total) } else { Err(err) },
+            };
             if removed == 0 { break; }
             for (dst, entry) in out[total..total + removed].iter_mut().zip(&raw[..removed]) {
                 // SAFETY: Non-null `lpOverlapped` belongs to a live `IoContext` on this port.

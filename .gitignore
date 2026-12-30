@@ -5,24 +5,36 @@ dist/
 release_out/
 stage_dist/
 
-# Runtime state & logs
+# Runtime state, journals & logs
 logs/
 *.log
 *.wal
 *.wal.tmp
+*.journal
 *.bak
 
-# Private keys, certificates & secrets (NEVER commit)
+# Signed bundles & manifests
+*.nhpwsig
+*.hpwtheme
+*.hpwroute
+
+# Private keys, certificates, env & secrets (NEVER commit)
 *.key
+*.key.hex
 *.pem
 *.pfx
 *.p12
 *.snk
+.env
+.env.*
+*.env
 *release_key*
 release_keys_PRIVATE/
 
-# Dependencies & OS metadata
+# Dependencies, caches & OS metadata
 node_modules/
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
 

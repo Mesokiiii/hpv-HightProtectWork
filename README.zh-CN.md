@@ -167,9 +167,9 @@ new_hpw release keygen --out /path/to/hpw_release_key.json
 # 为发布清单签名
 new_hpw release sign \
   --key /path/to/hpw_release_key.json \
-  --version 0.2.1 \
+  --version 0.3.0 \
   --channel stable \
-  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.2.1" \
+  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.3.0" \
   --asset release_out/hpw-setup-win64.exe \
   --asset release_out/hpw-win64-portable.zip \
   --asset release_out/hpw-linux-x86_64.tar.gz \
@@ -178,7 +178,7 @@ new_hpw release sign \
 
 ### GitHub Actions 自动发布
 
-推送版本标签（`git tag v0.2.1 && git push origin v0.2.1`）或手动触发 **Release** 工作流（`workflow_dispatch` 并填写 `version`）后，[`.github/workflows/release.yml`](.github/workflows/release.yml) 将自动构建 Windows 与 Linux 产物并发布至 GitHub Release。
+推送版本标签（`git tag v0.3.0 && git push origin v0.3.0`）或手动触发 **Release** 工作流（`workflow_dispatch` 并填写 `version`）后，[`.github/workflows/release.yml`](.github/workflows/release.yml) 将自动构建 Windows 与 Linux 产物并发布至 GitHub Release。
 
 | 可选 CI Secret | 用途 |
 |---|---|

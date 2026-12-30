@@ -47,7 +47,12 @@ fn normalize_security(raw: &str, kind: ProxyKind) -> Result<&'static str, Storag
     match raw.trim().to_ascii_lowercase().as_str() {
         "reality" => Ok("reality"),
         "tls" => Ok("tls"),
-        "none" => Ok("none"),
+        "none" => {
+            if kind == ProxyKind::Trojan {
+                return Err(StorageError::InvalidFormat("trojan requires tls or reality security"));
+            }
+            Ok("none")
+        }
         "" => match kind {
             ProxyKind::Trojan => Ok("tls"),
             _ => Ok("none"),
@@ -58,14 +63,16 @@ fn normalize_security(raw: &str, kind: ProxyKind) -> Result<&'static str, Storag
 
 fn append_reality_settings(out: &mut String, p: &ServerProfile) -> Result<(), StorageError> {
     let pbk = sanitize_field(p.pbk.trim(), "invalid reality publicKey")?;
-    if pbk.is_empty() {
-        return Err(StorageError::InvalidFormat("reality requires non-empty pbk"));
+    if !(32..=64).contains(&pbk.len())
+        || !pbk.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'/' | b'='))
+    {
+        return Err(StorageError::InvalidFormat("reality publicKey must be valid base64 key"));
     }
     let sni_raw = if p.sni.trim().is_empty() { p.host.trim() } else { p.sni.trim() };
     let sni = sanitize_field(sni_raw, "invalid reality serverName")?;
     let sid = sanitize_field(p.sid.trim(), "invalid reality shortId")?;
-    if sid.len() > 16 || !sid.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(StorageError::InvalidFormat("reality shortId must be <=16 hex chars"));
+    if sid.len() > 16 || sid.len() % 2 != 0 || !sid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StorageError::InvalidFormat("reality shortId must be even <=16 hex chars"));
     }
     let fp = if p.fp.trim().is_empty() {
         "chrome"

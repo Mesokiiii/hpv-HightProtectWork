@@ -46,12 +46,20 @@ impl FlowKey {
     /// Fast branchless Wyhash multiplicative bit-mix across all 104 bits of the 5-tuple.
     #[inline(always)]
     pub const fn hash_u64(&self) -> u64 {
+        self.hash_u64_seeded(0)
+    }
+
+    /// Seeded branchless Wyhash bit-mix across all 104 bits (resists hash-collision DoS).
+    #[inline(always)]
+    pub const fn hash_u64_seeded(&self, seed: u64) -> u64 {
         let lo = ((self.src_ip as u64) << 32) | (self.dst_ip as u64);
         let hi = ((self.src_port as u64) << 24)
             | ((self.dst_port as u64) << 8)
             | (self.proto as u64);
-        let m0 = wymix(lo ^ WY_S0, hi ^ WY_S1);
-        wymix(m0 ^ WY_S2, lo ^ hi ^ WY_S0)
+        let s0 = WY_S0 ^ seed;
+        let s1 = WY_S1 ^ seed.rotate_left(17);
+        let m0 = wymix(lo ^ s0, hi ^ s1);
+        wymix(m0 ^ WY_S2, lo ^ hi ^ s0)
     }
 }
 

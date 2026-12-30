@@ -23,6 +23,11 @@ fn peer_path_policy_rejects_basename_traversal_and_sibling_prefix() {
         .verify_path(r"C:\Program Files\new_hpw_evil\newhpw-cli.exe")
         .is_err());
     assert!(policy.verify_path(r"C:\Temp\happ.exe").is_err());
+    assert!(normalize_win_path(r"C:\App\foo.exe.").is_err());
+    assert!(normalize_win_path(r"C:\App\foo.exe ").is_err());
+    assert!(normalize_win_path(r"C:\App\foo.exe:stream").is_err());
+    assert!(AllowedPeerPolicy::exact_siblings_in_dir(r"C:\App", &["hpw-ui.exe."]).is_err());
+    assert!(AllowedPeerPolicy::exact_siblings_in_dir(r"C:\App", &["hpw-ui.exe "]).is_err());
 }
 
 #[cfg(windows)]
@@ -41,7 +46,8 @@ fn peer_verify_self_pid_and_sddl_acl() {
     assert!(verify_pid_peer(pid, &wrong_policy).is_err());
 
     let sddl = build_per_session_sddl().unwrap();
-    assert!(sddl.starts_with("D:P(A;;GA;;;SY)(A;;GA;;;S-1-"));
+    assert!(sddl.starts_with("D:P(A;;GA;;;SY)(A;;0x0012019B;;;S-1-"));
+    assert!(sddl.ends_with("S:(ML;;NWNR;;;ME)"));
 }
 
 #[cfg(windows)]

@@ -54,6 +54,9 @@ pub fn synthetic_pe64(with_cert: bool) -> Vec<u8> {
     if with_cert {
         buf[opt + 144..opt + 148].copy_from_slice(&400u32.to_le_bytes());
         buf[opt + 148..opt + 152].copy_from_slice(&64u32.to_le_bytes());
+        buf[400..404].copy_from_slice(&64u32.to_le_bytes());
+        buf[404..406].copy_from_slice(&0x0200u16.to_le_bytes());
+        buf[406..408].copy_from_slice(&0x0002u16.to_le_bytes());
     }
     buf
 }

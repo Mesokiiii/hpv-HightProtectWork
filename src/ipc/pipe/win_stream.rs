@@ -108,9 +108,8 @@ impl Write for WinNamedPipeStream {
 impl Drop for WinNamedPipeStream {
     fn drop(&mut self) {
         if self.is_server_end {
-            // SAFETY: Flush and disconnect server pipe instance before `OwnedHandle` closes it.
+            // SAFETY: Disconnect server pipe instance without blocking on `FlushFileBuffers`.
             unsafe {
-                let _ = FlushFileBuffers(self.handle.as_raw());
                 let _ = DisconnectNamedPipe(self.handle.as_raw());
             }
         }

@@ -3,9 +3,11 @@
 pub mod dual_aead;
 pub mod header;
 pub mod nonce;
+pub(crate) mod open;
 pub(crate) mod wipe;
 
-pub use dual_aead::{open_into, seal_into, CASCADE_OVERHEAD, INNER_TAG_LEN, OUTER_TAG_LEN};
+pub use dual_aead::{seal_into, CASCADE_OVERHEAD, INNER_TAG_LEN, OUTER_TAG_LEN};
+pub use open::open_into;
 pub use header::{
     WireHeader, FLAG_CONTROL, FLAG_KEEPALIVE, FLAG_MORE_FRAGMENTS, FLAG_PADDED, FLAG_REKEY,
     WIRE_HEADER_LEN, WIRE_VERSION_V1,

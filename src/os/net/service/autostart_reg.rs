@@ -64,6 +64,7 @@ mod win {
     }
 
     pub(crate) fn query_value(name: &str) -> OsNetResult<Option<String>> {
+        const MAX_REG_VALUE_BYTES: DWORD = 32 * 1024;
         let key = open_run(KEY_QUERY_VALUE)?;
         let name_w = to_wide_null(name);
         let (mut ty, mut bytes) = (0 as DWORD, 0 as DWORD);
@@ -73,17 +74,29 @@ mod win {
         if st == ERROR_FILE_NOT_FOUND as i32 {
             return Ok(None);
         }
-        if st != ERROR_SUCCESS as i32 || ty != REG_SZ {
+        if st != ERROR_SUCCESS as i32 {
             return Err(OsNetError::from_win32("RegQueryValueExW", st as u32));
         }
+        if ty != REG_SZ {
+            return Err(OsNetError::InvalidInput("HKCU Run registry value is not REG_SZ"));
+        }
+        if bytes > MAX_REG_VALUE_BYTES {
+            return Err(OsNetError::InvalidInput("HKCU Run registry value exceeds 32 KiB"));
+        }
         let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+        bytes = (buf.len() * 2) as DWORD;
+        ty = 0;
         let st2 = unsafe {
             RegQueryValueExW(key.0, name_w.as_ptr(), ptr::null_mut(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut bytes)
         };
         if st2 != ERROR_SUCCESS as i32 {
             return Err(OsNetError::from_win32("RegQueryValueExW", st2 as u32));
         }
-        Ok(Some(from_wide_null(&buf)))
+        if ty != REG_SZ {
+            return Err(OsNetError::InvalidInput("HKCU Run registry value type changed"));
+        }
+        let units = (bytes as usize / 2).min(buf.len());
+        Ok(Some(from_wide_null(&buf[..units])))
     }
 }
 

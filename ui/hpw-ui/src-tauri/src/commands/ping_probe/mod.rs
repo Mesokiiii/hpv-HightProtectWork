@@ -1,8 +1,8 @@
 //! Canonical real-delay (URLTest `generate_204`) server prober backed by a hidden `xray` sidecar.
 //!
 //! Spawns a single ephemeral `xray.exe` process with isolated loopback HTTP inbounds
-//! (one per profile), sends parallel HTTP `GET /generate_204` requests through each
-//! profile's full proxy stack, measures true end-to-end RTT, and cleans up via RAII `Drop`.
+//! (one per profile), sends parallel probe requests through each profile's full proxy
+//! stack, measures true end-to-end RTT, and cleans up via RAII `Drop`.
 
 mod config;
 mod measure;
@@ -17,7 +17,8 @@ use new_hpw::storage::config_gen::{verify_executable_path, DEFAULT_ALLOWED_BINAR
 use crate::commands::dto::{PingResultDto, UiSettingsDto};
 
 pub use config::build_combined_probe_config;
-pub use url::{parse_http_status, ProbeUrl};
+pub use runner::cleanup_stale_probe_configs;
+pub use url::{parse_http_status, validate_probe_url, ProbeUrl};
 
 pub const MAX_PING_ENDPOINTS: usize = 64;
 
@@ -95,9 +96,12 @@ fn find_xray_binary(data_dir: &Path) -> Option<PathBuf> {
     let mut dirs = Vec::with_capacity(3);
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         dirs.push(exe_dir.clone());
-        let dev_dist = exe_dir.join("../../../../dist");
-        if dev_dist.is_dir() {
-            dirs.push(dev_dist);
+        #[cfg(debug_assertions)]
+        {
+            let dev_dist = exe_dir.join("../../../../dist");
+            if dev_dist.is_dir() {
+                dirs.push(dev_dist);
+            }
         }
     }
     let core_dir = data_dir.join("core");

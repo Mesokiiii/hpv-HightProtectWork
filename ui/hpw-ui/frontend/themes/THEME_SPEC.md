@@ -11,7 +11,7 @@ Every theme bundle passes through a **7-layer Rust sandbox** before touching dis
 HPW defines its stylesheet cascade in `styles/tokens.css`:
 
 ```css
-@layer base, theme, components, security;
+@layer reset, base, components, theme, security;
 ```
 
 Author your theme by overriding `:root` CSS Custom Properties (`--hpw-*`). Do **not** use `!important` or target protected security dialogs.

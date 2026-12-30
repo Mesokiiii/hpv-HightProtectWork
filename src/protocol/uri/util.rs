@@ -2,12 +2,29 @@
 
 pub use crate::lowlevel::zeroize_bytes;
 
-/// Wipes a `String`'s backing UTF-8 buffer with zeroes before clearing its length.
+/// Wipes a `String`'s active and spare backing bytes with volatile zeroes before clearing.
 #[inline]
 pub fn zeroize_string(s: &mut String) {
-    // SAFETY: writing all 0x00 bytes maintains valid UTF-8 before `clear()`.
-    unsafe { zeroize_bytes(s.as_bytes_mut()) };
+    // SAFETY: writing 0x00 maintains valid UTF-8 on initialized bytes; spare capacity is
+    // written via `MaybeUninit::as_mut_ptr` without creating uninitialized references.
+    unsafe {
+        let v = s.as_mut_vec();
+        zeroize_bytes(v.as_mut_slice());
+        for slot in v.spare_capacity_mut() {
+            core::ptr::write_volatile(slot.as_mut_ptr(), 0);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
     s.clear();
+}
+
+/// Wipes an optional `String` if present and resets it to `None`.
+#[inline]
+pub fn zeroize_opt_string(opt: &mut Option<String>) {
+    if let Some(s) = opt.as_mut() {
+        zeroize_string(s);
+    }
+    *opt = None;
 }
 
 /// Allocation-free ASCII case-insensitive equality check.

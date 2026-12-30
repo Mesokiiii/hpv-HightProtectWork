@@ -127,3 +127,18 @@ fn test_auto_rx_ratchet_spoof_proof_and_chain_step() {
     assert_eq!(server.rx_epoch(), 1);
     assert_eq!(&out[..n], b"rekey-hello");
 }
+
+#[test]
+fn test_open_padded_buffer_too_small_retry() {
+    let (mut client, mut server) = make_pair();
+    let payload = [0x5Au8; 64];
+    let mut wire = [0u8; 512];
+    let flen = client.seal_padded(&payload, 0, &[0x11; 8], &mut wire).unwrap();
+
+    let mut tiny = [0u8; 8];
+    assert_eq!(server.open_padded(&wire[..flen], &mut tiny), Err(EnvelopeError::BufferTooSmall));
+    let mut ok_out = [0u8; 128];
+    let (hdr, n) = server.open_padded(&wire[..flen], &mut ok_out).unwrap();
+    assert_eq!((hdr.seq, n, &ok_out[..n]), (0, payload.len(), payload.as_slice()));
+    assert_eq!(server.open_padded(&wire[..flen], &mut ok_out), Err(EnvelopeError::ReplayDetected));
+}

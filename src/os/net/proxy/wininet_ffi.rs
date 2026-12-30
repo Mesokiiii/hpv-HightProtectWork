@@ -92,4 +92,5 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub(crate) fn GlobalFree(hMem: LPVOID) -> LPVOID;
+    pub(crate) fn GlobalSize(hMem: LPVOID) -> usize;
 }

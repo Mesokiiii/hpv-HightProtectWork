@@ -3,20 +3,11 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::asset_sandbox::validate_asset_bytes;
 use super::quota::{validate_asset_name, ThemeError, MAX_THEME_TOTAL_BYTES};
 use super::store_fs::{ensure_dir_no_symlink, read_bounded, reject_symlink};
-
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[inline]
-pub(super) fn next_nonce() -> u64 {
-    let pid = u64::from(std::process::id());
-    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    (pid << 32) ^ seq
-}
+use super::store_io::{random_nonce, sync_dir, write_new_synced};
 
 /// Validates every asset filename, uniqueness, binary/SVG safety, and combined 2 MiB quota.
 pub(super) fn validate_bundle_assets<'a>(
@@ -46,7 +37,7 @@ pub(super) fn validate_bundle_assets<'a>(
     Ok((checked, total))
 }
 
-/// Stages sanitized `theme.css` + validated assets in `.tmp-*` and atomically swaps into place.
+/// Stages sanitized `theme.css` + validated assets in `.tmp-*` (`sync_all`) and atomically swaps.
 pub(super) fn atomic_stage_install(
     root: &Path,
     theme_id: &str,
@@ -54,25 +45,27 @@ pub(super) fn atomic_stage_install(
     assets: &[(&str, &[u8])],
 ) -> Result<(), ThemeError> {
     ensure_dir_no_symlink(root)?;
-    let nonce = next_nonce();
-    let stage = root.join(format!(".tmp-{theme_id}-{nonce}"));
+    let nonce = random_nonce()?;
+    let stage = root.join(format!(".tmp-{theme_id}-{nonce:016x}"));
     let write_res = (|| -> Result<(), ThemeError> {
         fs::create_dir(&stage).map_err(|e| ThemeError::Io(e.to_string()))?;
-        fs::write(stage.join("theme.css"), clean_css).map_err(|e| ThemeError::Io(e.to_string()))?;
+        write_new_synced(&stage.join("theme.css"), clean_css)?;
         if !assets.is_empty() {
             let assets_dir = stage.join("assets");
             fs::create_dir(&assets_dir).map_err(|e| ThemeError::Io(e.to_string()))?;
             for &(name, data) in assets {
-                fs::write(assets_dir.join(name), data).map_err(|e| ThemeError::Io(e.to_string()))?;
+                write_new_synced(&assets_dir.join(name), data)?;
             }
+            sync_dir(&assets_dir)?;
         }
-        Ok(())
+        sync_dir(&stage)
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_dir_all(&stage);
         return Err(e);
     }
-    swap_directory(root, theme_id, &stage, nonce)
+    swap_directory(root, theme_id, &stage, nonce)?;
+    sync_dir(root)
 }
 
 fn swap_directory(root: &Path, theme_id: &str, stage: &Path, nonce: u64) -> Result<(), ThemeError> {
@@ -95,7 +88,18 @@ fn swap_directory(root: &Path, theme_id: &str, stage: &Path, nonce: u64) -> Resu
             ThemeError::Io(e.to_string())
         });
     }
-    let backup = root.join(format!(".bak-{theme_id}-{nonce}"));
+    let backup = root.join(format!(".bak-{theme_id}-{nonce:016x}"));
+    match fs::symlink_metadata(&backup) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            let _ = fs::remove_dir_all(stage);
+            return Err(ThemeError::SymlinkRejected);
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(stage);
+            return Err(ThemeError::Io(e.to_string()));
+        }
+    }
     if let Err(e) = fs::rename(&dest, &backup) {
         let _ = fs::remove_dir_all(stage);
         return Err(ThemeError::Io(e.to_string()));
@@ -120,17 +124,20 @@ pub(super) fn read_active_file(root: &Path, file_name: &str) -> Option<String> {
     if text.is_empty() { None } else { Some(text.to_owned()) }
 }
 
-/// Atomically writes `active.txt` under `root` after rejecting symlinks.
+/// Atomically writes `active.txt` via CSPRNG temp (`create_new` + `O_NOFOLLOW` + `sync_all`).
 pub(super) fn write_active_file(root: &Path, file_name: &str, theme_id: &str) -> Result<(), ThemeError> {
     ensure_dir_no_symlink(root)?;
     let dest = root.join(file_name);
     if fs::symlink_metadata(&dest).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return Err(ThemeError::SymlinkRejected);
     }
-    let tmp = root.join(format!(".active-{}.tmp", next_nonce()));
-    fs::write(&tmp, theme_id.as_bytes()).map_err(|e| ThemeError::Io(e.to_string()))?;
+    let tmp = root.join(format!(".active-{:016x}.tmp", random_nonce()?));
+    write_new_synced(&tmp, theme_id.as_bytes()).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
     fs::rename(&tmp, &dest).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         ThemeError::Io(e.to_string())
-    })
+    })?;
+    sync_dir(root)
 }

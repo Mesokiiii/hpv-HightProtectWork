@@ -57,8 +57,8 @@ Most desktop proxy/VPN clients keep a heavy Electron or WebView process running 
 | **0 B Idle UI RAM** | Closing the desktop window unloads WebView2 completely (`0 B` UI RAM) and hands off to a native Win32 tray binary (`hpw-tray.exe`, `< 1.5 MB` RAM) with single-click restore. |
 | **WFP Kernel Kill Switch & Lockdown** | Real Wintun `NET_LUID`, dual-stack IPv4/IPv6 + DNS/DoT/DoQ (53/853) + DHCP/NDP leak blocking, `xray.exe` AppId rules, atomic `replace_live` transitions, watchdog, and UI **Lockdown** banner. |
 | **Seamless A/B Switching & Wintun TUN** | Background daemon (`hpwd`) performs atomic outbound cutovers with native Xray-core TUN, Priority-0 **Telegram Guard**, DPI fragmentation, and self-healing `new_hpw net-heal`. |
-| **Post-Quantum Cryptography** | Pure-Rust `ML-KEM-1024` + `X25519` + `Dual-AEAD` hybrid tunnel and `Ed25519 + WOTS+/Merkle` signed auto-updates (`SHA3-512 + BLAKE3`, strict anti-downgrade SemVer). |
-| **Auditable Modular Codebase** | Strictly decomposed architecture (`<= 150` lines per `.rs` file) verified in CI with zero compiler warnings (`-D warnings`). |
+| **Post-Quantum Cryptography** | Pure-Rust `ML-KEM-1024 + X25519 + Dual-AEAD` experimental handshake/echo daemon (`--serve`) and `Ed25519 + WOTS+/Merkle` offline-signed auto-updates (`SHA3-512 + BLAKE3`, strict anti-downgrade SemVer). |
+| **Auditable Modular Codebase** | Strictly decomposed architecture (`<= 150` lines per `.rs` file) enforced as a hard gate in CI with zero compiler warnings (`-D warnings`). |
 
 ---
 
@@ -78,11 +78,12 @@ Official signed release binaries are published at **[GitHub Releases](https://gi
 
 ## Supported Protocols & Features
 
-- **Proxy & Anti-Censorship Protocols:** `VLESS` (TCP / XHTTP / gRPC / WebSocket / **XTLS Reality**), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`
-- **Native Post-Quantum Hybrid Mode:** `X25519 + ML-KEM-1024 + Dual-AEAD` implemented in pure zero-dependency Rust
+- **Active Transport (Xray-core):** `VLESS` (TCP / XHTTP / gRPC / WebSocket / **XTLS Reality**), `VMess`, `Trojan`, `Shadowsocks`
+- **Planned / Not Yet Enabled Transports:** URI parsers exist for `PqNative`, `WireGuard`, and `Hysteria2`, but live client tunnel launching for these kinds is planned and not yet enabled in `hpwd`.
+- **Experimental PQ Daemon (`--serve`):** Pure-Rust `X25519 + ML-KEM-1024 + Dual-AEAD` (`new_hpw --serve <bind_addr> <psk_hex>`) currently operates as an experimental post-quantum handshake and mux/echo daemon rather than a full production exit gateway.
 - **Tunnel & Routing:** Native Xray-core TUN (`wintun.dll`), System Proxy mode, split routing (`geoip` / `geosite` / signed `.hpwroute`), Priority-0 Telegram Guard, LAN bypass, DPI fragmentation, custom DNS & MTU
 - **Leak Protection:** Windows Filtering Platform (WFP) kernel-level Kill Switch with atomic server switching (`replace_live`) and crash-safe **Lockdown** mode
-- **Provider & Partner Ecosystem ([`partner-kit/`](partner-kit/README.md)):** Ready-to-use integration for **Remnawave, Marzban, PasarGuard, and 3x-ui** with encrypted signed `HPW-Crypt v1` deep-links (`newhpw://crypt1/`), CSS/SVG sandboxed `.hpwtheme` themes, signed `.hpwroute` rulesets, and per-provider unlinkable scoped HWID authentication
+- **Provider & Partner Ecosystem ([`partner-kit/`](partner-kit/README.md)):** Ready-to-use integration for **Remnawave, Marzban, PasarGuard, and 3x-ui** with `HPW-Crypt v1` deep-links (`newhpw://crypt1/`), CSS/SVG sandboxed `.hpwtheme` themes, signed `.hpwroute` rulesets, and per-provider unlinkable scoped HWID authentication. **Security model:** Tier A (`crypt1`) provides compact link **obfuscation + Ed25519 authenticity** (it does *not* provide confidentiality against reverse engineering of the client binary's compile-time epoch key); full post-quantum confidentiality for subscription payloads is provided by **Tier B** (`ML-KEM-1024 + X25519`).
 
 ---
 
@@ -167,9 +168,9 @@ new_hpw release keygen --out /path/to/hpw_release_key.json
 # Sign release manifest
 new_hpw release sign \
   --key /path/to/hpw_release_key.json \
-  --version 0.2.1 \
+  --version 0.3.0 \
   --channel stable \
-  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.2.1" \
+  --base-url "https://github.com/Mesokiiii/hpv-HightProtectWork/releases/download/v0.3.0" \
   --asset release_out/hpw-setup-win64.exe \
   --asset release_out/hpw-win64-portable.zip \
   --asset release_out/hpw-linux-x86_64.tar.gz \
@@ -178,13 +179,18 @@ new_hpw release sign \
 
 ### Automated GitHub Actions Releases
 
-Pushing a version tag (`git tag v0.2.1 && git push origin v0.2.1`) or triggering the **Release** workflow manually (`workflow_dispatch` with a `version` input) builds Windows and Linux artifacts and publishes a GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Pushing a version tag (`git tag v0.3.0 && git push origin v0.3.0`) or triggering the **Release** workflow manually (`workflow_dispatch` with a `version` input) builds Windows and Linux artifacts and publishes a GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
-| Optional CI Secret | Purpose |
+> [!WARNING]
+> **Sign `manifest.nhpwsig` offline.** `WOTS+ / Merkle` signing keys are strictly stateful (one-time leaves). Do **not** store an immutable `HPW_RELEASE_KEY_JSON` in GitHub Actions secrets — reusing the same leaf index across releases breaks post-quantum unforgeability. By default, CI skips manifest signing so you can download the published assets, run `new_hpw release sign` offline with a stateful key, and attach `manifest.nhpwsig` to the release.
+
+| Optional CI Secret / Var | Purpose |
 |---|---|
-| `WINDOWS_CERT_PFX_B64` | Base64-encoded CA Authenticode `.pfx` certificate (enables `signtool.exe` signing of staged EXEs and `hpw-setup-win64.exe`) |
+| `WINDOWS_CERT_PFX_B64` | Base64-encoded CA Authenticode `.pfx` certificate (enables `signtool.exe` signing of staged EXEs and `hpw-setup-win64.exe` using `https://timestamp.digicert.com`) |
 | `WINDOWS_CERT_PASSWORD` | Password for `WINDOWS_CERT_PFX_B64` |
-| `HPW_RELEASE_KEY_JSON` | Hybrid `Ed25519 + WOTS+/Merkle` release signing key JSON (enables automatic `manifest.nhpwsig` generation and upload) |
+| `XRAY_WINDOWS_ZIP_SHA256` *(var)* | Pinned 64-hex SHA-256 digest for `Xray-windows-64.zip` (enforces fail-closed download verification) |
+| `WINTUN_ZIP_SHA256` *(var)* | Pinned 64-hex SHA-256 digest for `wintun-<ver>.zip` (in addition to mandatory `wintun.dll` Authenticode check) |
+| `HPW_RELEASE_KEY_JSON` *(discouraged)* | Only used when manually dispatching with `allow_unsafe_stateless_wots=true` — **not recommended**; prefer offline stateful signing |
 
 </details>
 

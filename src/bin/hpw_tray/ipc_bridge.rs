@@ -13,7 +13,7 @@ use new_hpw::ipc::wire::session_key::read_session_key;
 use new_hpw::os::win32::memory::working_set::trim_working_set;
 use new_hpw::storage::ProfileStore;
 
-use crate::args::TrayConfig;
+use crate::args::{TrayConfig, DEFAULT_SESSION_ID};
 
 const FALLBACK_PROFILE_ID: &str = "default-pq";
 
@@ -36,7 +36,8 @@ pub fn send_ipc_command(cfg: &TrayConfig, cmd: &IpcCommand) -> Result<IpcRespons
 
 /// Queries live daemon status and toggles between `Connect` and `Disconnect` in one burst.
 pub fn toggle_connection(cfg: &TrayConfig) -> Result<ToggleOutcome, String> {
-    run_burst(cfg, toggle_on_client)
+    let is_default = cfg.session_id == DEFAULT_SESSION_ID;
+    run_burst(cfg, |client| toggle_on_client(client, is_default))
 }
 
 /// Formats an [`IpcResponse`] into a concise single-line user message.
@@ -112,7 +113,7 @@ fn run_burst<R>(_cfg: &TrayConfig, _f: impl FnOnce(&mut dyn BurstClient) -> Resu
     Err("burst IPC transport requires Windows or Linux".to_string())
 }
 
-fn toggle_on_client(client: &mut dyn BurstClient) -> Result<ToggleOutcome, String> {
+fn toggle_on_client(client: &mut dyn BurstClient, is_default_session: bool) -> Result<ToggleOutcome, String> {
     match client.call_cmd(&IpcCommand::Status)? {
         IpcResponse::Status { connected: true, .. }
         | IpcResponse::Status { kill_switch_lockdown: true, .. } => {
@@ -120,8 +121,12 @@ fn toggle_on_client(client: &mut dyn BurstClient) -> Result<ToggleOutcome, Strin
             Ok(ToggleOutcome { connected: false, message: format_response_message(&resp)? })
         }
         IpcResponse::Status { connected: false, active_profile, tun_mode, .. } => {
-            let profile_id = pick_connect_profile(client, active_profile);
-            let use_tun = resolve_preferred_tun_mode(tun_mode);
+            let profile_id = pick_connect_profile(client, active_profile.clone());
+            let use_tun = if is_default_session && !tun_mode && active_profile.is_none() {
+                resolve_preferred_tun_mode(tun_mode)
+            } else {
+                tun_mode
+            };
             let resp = client.call_cmd(&IpcCommand::Connect { profile_id, tun_mode: use_tun })?;
             Ok(ToggleOutcome { connected: true, message: format_response_message(&resp)? })
         }

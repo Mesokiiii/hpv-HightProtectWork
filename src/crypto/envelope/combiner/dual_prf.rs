@@ -8,7 +8,13 @@
 use core::fmt;
 
 use crate::crypto::hash::{blake3_derive_key, kmac256, Blake3Hasher};
-use crate::lowlevel::memory::{zeroize_slice, SecretBuf, Zeroize};
+use crate::lowlevel::memory::{SecretBuf, Zeroize};
+
+struct ZeroVec(Vec<u8>);
+impl Drop for ZeroVec {
+    #[inline]
+    fn drop(&mut self) { self.0.zeroize(); }
+}
 
 /// Byte length of [`MasterSecret`] (512 bits = 256-bit post-quantum Grover security).
 pub const MASTER_SECRET_LEN: usize = 64;
@@ -76,32 +82,30 @@ pub fn combine_hybrid_secrets(
     psk: &[u8; 32],
     transcript: &[u8; 64],
 ) -> MasterSecret {
-    let mut ikm = [0u8; 160];
-    ikm[0..32].copy_from_slice(x25519_ss);
-    ikm[32..64].copy_from_slice(mlkem_ss);
-    ikm[64..96].copy_from_slice(psk);
-    ikm[96..160].copy_from_slice(transcript);
+    let mut ikm = SecretBuf::<160>::zeroed();
+    let ikm_b = ikm.as_mut_bytes();
+    ikm_b[0..32].copy_from_slice(x25519_ss);
+    ikm_b[32..64].copy_from_slice(mlkem_ss);
+    ikm_b[64..96].copy_from_slice(psk);
+    ikm_b[96..160].copy_from_slice(transcript);
 
-    let mut kmac_out = [0u8; MASTER_SECRET_LEN];
-    let mut b3_out = [0u8; MASTER_SECRET_LEN];
+    let mut kmac_out = SecretBuf::<MASTER_SECRET_LEN>::zeroed();
+    let mut b3_out = SecretBuf::<MASTER_SECRET_LEN>::zeroed();
 
     // PRF #1: NIST SP 800-185 KMAC256 keyed by all 3 secrets over full concatenated IKM.
-    kmac256(&ikm[..96], KMAC_HYBRID_CUSTOM, &ikm, &mut kmac_out);
+    kmac256(&ikm.as_bytes()[..96], KMAC_HYBRID_CUSTOM, ikm.as_bytes(), kmac_out.as_mut_bytes());
 
     // PRF #2: BLAKE3-KDF over full concatenated IKM with domain separation.
-    blake3_derive_key(BLAKE3_HYBRID_CTX, &ikm, &mut b3_out);
+    blake3_derive_key(BLAKE3_HYBRID_CTX, ikm.as_bytes(), b3_out.as_mut_bytes());
 
     let mut combined = SecretBuf::<MASTER_SECRET_LEN>::zeroed();
     let dst = combined.as_mut_bytes();
+    let (km, b3) = (kmac_out.as_bytes(), b3_out.as_bytes());
     let mut i = 0;
     while i < MASTER_SECRET_LEN {
-        dst[i] = kmac_out[i] ^ b3_out[i];
+        dst[i] = km[i] ^ b3[i];
         i += 1;
     }
-
-    zeroize_slice(&mut ikm);
-    zeroize_slice(&mut kmac_out);
-    zeroize_slice(&mut b3_out);
 
     MasterSecret(combined)
 }
@@ -124,19 +128,17 @@ pub fn dual_prf_expand(secret: &[u8], context: &str, info: &[u8], out: &mut [u8]
     b3.update(info);
 
     if out.len() <= STACK_EXPAND_CAP {
-        let mut tmp = [0u8; STACK_EXPAND_CAP];
-        let slice = &mut tmp[..out.len()];
+        let mut tmp = SecretBuf::<STACK_EXPAND_CAP>::zeroed();
+        let slice = &mut tmp.as_mut_bytes()[..out.len()];
         b3.finalize_xof(slice);
         for (dst, src) in out.iter_mut().zip(slice.iter()) {
             *dst ^= *src;
         }
-        zeroize_slice(slice);
     } else {
-        let mut tmp = vec![0u8; out.len()];
-        b3.finalize_xof(&mut tmp);
-        for (dst, src) in out.iter_mut().zip(tmp.iter()) {
+        let mut tmp = ZeroVec(vec![0u8; out.len()]);
+        b3.finalize_xof(&mut tmp.0);
+        for (dst, src) in out.iter_mut().zip(tmp.0.iter()) {
             *dst ^= *src;
         }
-        zeroize_slice(&mut tmp);
     }
 }

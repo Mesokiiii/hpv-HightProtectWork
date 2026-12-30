@@ -10,7 +10,7 @@ impl<const CAP: usize> NatTable<CAP> {
     /// O(1) lookup by 5-tuple without inserting.
     #[inline]
     pub fn get(&self, key: &FlowKey) -> Option<&FlowEntry> {
-        let hash = key.hash_u64();
+        let hash = key.hash_u64_seeded(self.hash_seed);
         let mask = CAP - 1;
         let mut idx = (hash as usize) & mask;
         let mut psl: u16 = 0;
@@ -63,7 +63,7 @@ impl<const CAP: usize> NatTable<CAP> {
         now_ms: u64,
         route_action: u8,
     ) -> Result<(&mut FlowEntry, bool), TunError> {
-        let hash = key.hash_u64();
+        let hash = key.hash_u64_seeded(self.hash_seed);
         let mask = CAP - 1;
         let mut idx = (hash as usize) & mask;
         let mut psl: u16 = 0;

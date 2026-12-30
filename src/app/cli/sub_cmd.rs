@@ -3,6 +3,7 @@
 use core::fmt::Write as _;
 
 use super::args::CliCommand;
+use super::hex_util::strip_ansi_ctrl;
 use crate::app::daemon::{controller::DaemonController, service::default_data_dir};
 use crate::app::ui::dashboard::format_bytes;
 use crate::protocol::SubscriptionRequestOptions;
@@ -54,8 +55,8 @@ pub fn run_import_sub(url: &str, user_agent: Option<&str>, hwid: Option<&str>) -
     if let Some(ua) = user_agent { opts.user_agent = ua.to_owned(); }
     if let Some(id) = hwid { opts.hwid = Some(id.to_owned()); }
     match ctrl.import_subscription_with_options(url, &opts) {
-        Ok((count, summary)) => { println!("{summary}\nPersisted {count} profile(s) into profiles.wal"); 0 }
-        Err(err) => { eprintln!("import-sub error: {err}"); 1 }
+        Ok((count, summary)) => { println!("{}\nPersisted {count} profile(s) into profiles.wal", strip_ansi_ctrl(&summary)); 0 }
+        Err(err) => { eprintln!("import-sub error: {}", strip_ansi_ctrl(&err)); 1 }
     }
 }
 
@@ -85,8 +86,8 @@ pub fn format_subscription_list(subs: &[&SubscriptionEntry]) -> String {
         let m = &sub.meta;
         let total = if m.total > 0 { format_bytes(m.total) } else { "unlimited".to_owned() };
         let exp = if m.expire > 0 { m.expire.to_string() } else { "never".to_owned() };
-        let _ = writeln!(out, "[{}]", sub.tag);
-        let _ = writeln!(out, "  url                      : {}", sub.url);
+        let _ = writeln!(out, "[{}]", strip_ansi_ctrl(&sub.tag));
+        let _ = writeln!(out, "  url                      : {}", strip_ansi_ctrl(&sub.url));
         let _ = writeln!(
             out, "  quota                    : {} / {} (up {}, down {})",
             format_bytes(m.used_bytes()), total, format_bytes(m.upload), format_bytes(m.download),
@@ -110,7 +111,9 @@ pub fn format_subscription_list(subs: &[&SubscriptionEntry]) -> String {
         let _ = writeln!(out, "  update_always            : {}", m.update_always);
         if !m.extra_headers.is_empty() {
             let _ = writeln!(out, "  extra_headers ({})        :", m.extra_headers.len());
-            for (k, v) in &m.extra_headers { let _ = writeln!(out, "    {k}: {v}"); }
+            for (k, v) in &m.extra_headers {
+                let _ = writeln!(out, "    {}: {}", strip_ansi_ctrl(k), strip_ansi_ctrl(v));
+            }
         }
     }
     let _ = writeln!(out, "Total: {} subscription(s)", subs.len());
@@ -118,5 +121,5 @@ pub fn format_subscription_list(subs: &[&SubscriptionEntry]) -> String {
 }
 
 fn push_opt(out: &mut String, label: &str, val: Option<&str>) {
-    if let Some(v) = val { let _ = writeln!(out, "  {label:<24} : {v}"); }
+    if let Some(v) = val { let _ = writeln!(out, "  {label:<24} : {}", strip_ansi_ctrl(v)); }
 }

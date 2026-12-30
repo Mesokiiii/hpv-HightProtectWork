@@ -5,7 +5,7 @@ use crate::storage::format::record::kind;
 use crate::storage::store::profiles::ProfileStore;
 use crate::storage::store::settings::AppSettings;
 use crate::storage::store::settings_v2::AppSettingsV2;
-use crate::storage::store::sub_codec::{encode_subscription, SubscriptionEntry};
+use crate::storage::store::sub_codec::{try_encode_subscription, SubscriptionEntry};
 use crate::storage::StorageError;
 
 impl ProfileStore {
@@ -21,7 +21,7 @@ impl ProfileStore {
             url: url.into(),
             meta,
         };
-        let payload = encode_subscription(&entry);
+        let payload = try_encode_subscription(&entry)?;
         self.wal.append(kind::SUBSCRIPTION_PUT, &payload)?;
         self.subscriptions.insert(entry.tag.clone(), entry);
         Ok(())
@@ -37,12 +37,13 @@ impl ProfileStore {
         self.subscriptions.values().collect()
     }
 
-    /// Removes a subscription entry by `tag`.
+    /// Persists a tombstone before removing a subscription entry by `tag`.
     pub fn remove_subscription(&mut self, tag: &str) -> Result<bool, StorageError> {
-        if self.subscriptions.remove(tag).is_none() {
+        if !self.subscriptions.contains_key(tag) {
             return Ok(false);
         }
         self.wal.append(kind::SUBSCRIPTION_DEL, tag.as_bytes())?;
+        self.subscriptions.remove(tag);
         Ok(true)
     }
 
@@ -85,6 +86,11 @@ impl ProfileStore {
         settings.v2_persisted = true;
         self.settings_v2 = Some(settings);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_wal_exhausted_for_test(&mut self) {
+        self.wal.force_seq_exhausted_for_test();
     }
 }
 

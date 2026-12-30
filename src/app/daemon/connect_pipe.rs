@@ -21,7 +21,7 @@ impl DaemonController {
     pub(super) fn connect_profile(&mut self, profile_id: String, tun_mode: bool) -> IpcResponse {
         let (was_connected, was_lockdown) = (self.telemetry.phase() == ConnectionPhase::Connected, self.ks.is_lockdown());
         let Some(profile) = self.profiles.find_by_tag(&profile_id).cloned() else {
-            if self.dry_run && !was_lockdown { return self.finish_connect(profile_id, tun_mode, "dry-run"); }
+            if self.dry_run && !was_lockdown && !was_connected { return self.finish_connect(profile_id, tun_mode, "dry-run"); }
             return IpcResponse::Error { code: 404, message: format!("profile '{profile_id}' not found") };
         };
         let (detail, effective_tun) = match self.stage_and_start_core(&profile, tun_mode, was_lockdown) {
@@ -32,8 +32,8 @@ impl DaemonController {
                         else { format!("Не удалось переключиться (текущее подключение сохранено): {err}") };
                     return IpcResponse::Error { code: 500, message: msg };
                 }
-                if was_lockdown || self.ks.is_lockdown() { self.teardown_keeping_lockdown(); }
-                else { self.teardown_session(); }
+                if was_lockdown || self.ks.is_lockdown() { let _ = self.teardown_keeping_lockdown(); }
+                else { let _ = self.teardown_session(); }
                 return IpcResponse::Error { code: 500, message: err };
             }
         };
@@ -53,9 +53,12 @@ impl DaemonController {
         &mut self, profile: &ServerProfile, tun_mode: bool, was_lockdown: bool,
     ) -> Result<(String, bool), String> {
         if matches!(profile.kind, ProxyKind::PqNative | ProxyKind::WireGuard | ProxyKind::Hysteria2) {
-            return Ok(("native engine".to_string(), tun_mode));
+            return Err("protocol not yet implemented".to_string());
         }
-        let Some(dir) = self.data_dir.clone() else { return Ok(("in-memory profile".to_string(), tun_mode)); };
+        let Some(dir) = self.data_dir.clone() else {
+            return if self.dry_run { Ok(("dry-run in-memory profile".to_string(), tun_mode)) }
+                else { Err("daemon data_dir is not configured".to_string()) };
+        };
         let (settings, v2, rules) = self.load_settings_and_rules(&dir);
         if self.dry_run { return stage_dry_run_config(&dir, profile, &settings, &v2, &rules, tun_mode); }
         if tun_mode { return self.stage_tun_connect(&dir, profile, &settings, &v2, &rules, was_lockdown); }
@@ -73,7 +76,7 @@ impl DaemonController {
         if !self.proxy_guard.is_active() || self.system_proxy_addr.as_deref() != Some(proxy_addr.as_str()) {
             self.write_proxy_journal(dir, profile, if was_tun { FLAG_ROUTES_MUTATED | FLAG_TUN_ACTIVE } else { 0 });
             if let Err(e) = self.proxy_guard.enable_http_proxy(&proxy_addr, "") {
-                if was_tun { self.teardown_session(); }
+                if was_tun { let _ = self.teardown_session(); }
                 else if matches!(outcome, SwitchOutcome::ColdStart { .. }) { self.switcher.stop_all(); let _ = NetStateJournal::remove(dir); }
                 return Err(format!("failed to enable system proxy {proxy_addr}: {e}"));
             }
@@ -82,7 +85,7 @@ impl DaemonController {
         }
 
         if was_tun { self.tun_gateway.stop(None); }
-        if (was_tun && self.ks.is_armed()) || self.ks.is_lockdown() { self.ks_disarm_to_standby(); }
+        if (was_tun && self.ks.is_armed()) || self.ks.is_lockdown() { self.ks_disarm_to_standby()?; }
         self.write_proxy_journal(dir, profile, 0);
         Ok((format!("{}, proxy {proxy_addr}", fmt_switch_outcome(&outcome)), false))
     }
@@ -97,16 +100,20 @@ impl DaemonController {
     }
 
     pub(super) fn write_proxy_journal(&self, dir: &Path, profile: &ServerProfile, extra_flags: u32) {
+        let _ = self.write_proxy_journal_for(dir, &profile.host, profile.port, extra_flags);
+    }
+
+    pub(super) fn write_proxy_journal_for(&self, dir: &Path, host: &str, port: u16, extra_flags: u32) -> Result<(), String> {
         let orig = self.proxy_guard.original_snapshot().cloned().or_else(|| self.proxy_guard.query_current().ok());
         let journal = NetStateJournal {
             flags: FLAG_PROXY_MUTATED | extra_flags, owner_pid: std::process::id(),
             boot_epoch_secs: current_boot_epoch_secs(), tun_ifname: String::new(),
-            server_ip: profile.host.clone(), server_port: profile.port,
+            server_ip: host.to_owned(), server_port: port,
             orig_proxy_enabled: orig.as_ref().is_some_and(|s| s.is_proxy_enabled()),
             orig_proxy_server: orig.as_ref().and_then(|s| s.server.clone()).unwrap_or_default(),
             orig_proxy_bypass: orig.as_ref().and_then(|s| s.bypass.clone()).unwrap_or_default(),
         };
-        let _ = journal.save_atomic(dir);
+        journal.save_atomic(dir).map(|_| ()).map_err(|e| e.to_string())
     }
 }
 

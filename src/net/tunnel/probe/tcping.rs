@@ -42,8 +42,10 @@ impl PingResult {
 /// Uses `TcpStream::connect_timeout` timed with monotonic `Instant::now()`.
 /// Zero application bytes are transmitted; the socket is shut down and dropped
 /// immediately upon handshake completion.
+const MAX_PROBE_TIMEOUT_MS: u64 = 60_000;
+
 pub fn tcp_ping(addr: SocketAddr, timeout_ms: u64) -> PingResult {
-    let timeout = Duration::from_millis(timeout_ms.max(1));
+    let timeout = Duration::from_millis(timeout_ms.clamp(1, MAX_PROBE_TIMEOUT_MS));
     let start = Instant::now();
 
     match TcpStream::connect_timeout(&addr, timeout) {

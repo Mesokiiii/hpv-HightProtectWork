@@ -22,7 +22,7 @@ impl SystemdUnitConfig {
         if !self.data_dir.is_empty() { validate_safe_token(&self.data_dir, "data_dir invalid")?; }
         if !self.session_id.is_empty() { validate_safe_token(&self.session_id, "session_id invalid")?; }
         if let Some(ref u) = self.user {
-            if u.is_empty() || !u.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+            if u.is_empty() || u.starts_with('-') || !u.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
                 return Err(OsNetError::InvalidInput("user must be a valid Linux username"));
             }
         }
@@ -61,7 +61,7 @@ pub fn render_hpwd_unit(cfg: &SystemdUnitConfig) -> OsNetResult<String> {
     let _ = write!(
         u,
         "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n\
-         AmbientCapabilities=CAP_NET_ADMIN\n\
+         AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n\
          NoNewPrivileges=yes\n\
          ProtectSystem=strict\n\
          ReadWritePaths={}\n\
@@ -74,7 +74,7 @@ pub fn render_hpwd_unit(cfg: &SystemdUnitConfig) -> OsNetResult<String> {
          WatchdogSec=30s\n\
          Restart=on-failure\n\
          RestartSec=3s\n\
-         MemoryMax=16M\n\n\
+         MemoryMax=128M\n\n\
          [Install]\n\
          WantedBy=multi-user.target\n",
         cfg.data_dir
@@ -111,12 +111,12 @@ pub fn render_pq_server_unit(cfg: &SystemdUnitConfig) -> OsNetResult<String> {
          ProtectHome=yes\n\
          PrivateTmp=yes\n\
          MemoryDenyWriteExecute=yes\n\
-         RestrictAddressFamilies=AF_INET AF_INET6\n\
+         RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n\
          RestrictNamespaces=yes\n\
          LockPersonality=yes\n\
          Restart=on-failure\n\
          RestartSec=3s\n\
-         MemoryMax=32M\n\n\
+         MemoryMax=256M\n\n\
          [Install]\n\
          WantedBy=multi-user.target\n",
     );
@@ -129,7 +129,7 @@ fn validate_abs_path(p: &str, msg: &'static str) -> OsNetResult<()> {
 }
 
 fn validate_safe_token(s: &str, msg: &'static str) -> OsNetResult<()> {
-    if s.is_empty() || s.bytes().any(|b| b <= 0x20 || b >= 0x7F || matches!(b, b'"' | b'\'' | b'%' | b'\\')) {
+    if s.is_empty() || s.starts_with('-') || s.bytes().any(|b| b <= 0x20 || b >= 0x7F || matches!(b, b'"' | b'\'' | b'%' | b'\\')) {
         return Err(OsNetError::InvalidInput(msg));
     }
     Ok(())

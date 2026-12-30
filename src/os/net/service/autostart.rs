@@ -15,25 +15,50 @@ pub struct AutoStartPlan {
     pub command_line: String,
 }
 
+fn is_abs_win_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        return true;
+    }
+    if let Some(rest) = p.strip_prefix(r"\\") {
+        let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+        return parts.next().is_some() && parts.next().is_some();
+    }
+    false
+}
+
+fn push_quoted_win_arg(cmd: &mut String, s: &str) {
+    cmd.push('"');
+    cmd.push_str(s);
+    // Double trailing backslashes immediately preceding the closing quote (CommandLineToArgvW).
+    let trailing = s.bytes().rev().take_while(|&b| b == b'\\').count();
+    for _ in 0..trailing {
+        cmd.push('\\');
+    }
+    cmd.push('"');
+}
+
 impl AutoStartPlan {
-    /// Builds a safely quoted HKCU Run command line, rejecting control chars and quote injection.
+    /// Builds a safely quoted HKCU Run command line, requiring absolute `exe_path` and rejecting injection.
     pub fn build(app_name: &str, exe_path: &str, args: &[&str]) -> OsNetResult<Self> {
         validate_win32_str(app_name, "autostart app name must be non-empty without NUL")?;
         validate_win32_str(exe_path, "executable path must be non-empty without NUL")?;
         if exe_path.bytes().any(|b| b == b'"' || b == b'\r' || b == b'\n') {
             return Err(OsNetError::InvalidInput("executable path contains forbidden quote or newline"));
         }
-        let mut cmd = format!("\"{exe_path}\"");
+        if !is_abs_win_path(exe_path) {
+            return Err(OsNetError::InvalidInput("autostart executable path must be absolute"));
+        }
+        let mut cmd = String::with_capacity(exe_path.len() + 16);
+        push_quoted_win_arg(&mut cmd, exe_path);
         for &arg in args {
             validate_win32_str(arg, "autostart argument must be non-empty without NUL")?;
             if arg.bytes().any(|b| b == b'"' || b == b'\r' || b == b'\n') {
                 return Err(OsNetError::InvalidInput("autostart argument contains forbidden quote or newline"));
             }
             cmd.push(' ');
-            if arg.contains(' ') {
-                cmd.push('"');
-                cmd.push_str(arg);
-                cmd.push('"');
+            if arg.bytes().any(|b| b == b' ' || b == b'\t') {
+                push_quoted_win_arg(&mut cmd, arg);
             } else {
                 cmd.push_str(arg);
             }

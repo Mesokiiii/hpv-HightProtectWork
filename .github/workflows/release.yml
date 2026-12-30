@@ -7,14 +7,30 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v0.1.0)'
+        description: 'Release version tag (e.g. v0.2.1)'
         required: true
         type: string
+      allow_unsafe_stateless_wots:
+        description: 'UNSAFE: sign manifest using immutable CI secret (reuses WOTS+ one-time leaves; prefer offline signing)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
   XRAY_VERSION: v26.11.9
   WINTUN_VERSION: 0.14.1
+  # Pin exact lowercase 64-hex SHA-256 digests via repository variables
+  # (Settings -> Secrets and variables -> Actions -> Variables) or inline here:
+  #   XRAY_WINDOWS_ZIP_SHA256: "<sha256 of Xray-windows-64.zip>"
+  #   WINTUN_ZIP_SHA256: "<sha256 of wintun-0.14.1.zip>"
+  # Obtain upstream digests directly from verified release channels before tagging.
+  XRAY_WINDOWS_ZIP_SHA256: ${{ vars.XRAY_WINDOWS_ZIP_SHA256 }}
+  WINTUN_ZIP_SHA256: ${{ vars.WINTUN_ZIP_SHA256 }}
 
 jobs:
   build-windows:
@@ -30,19 +46,16 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo dependencies and build artifacts
+      - name: Cache Cargo registry and git index
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
-            ui/hpw-ui/src-tauri/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'ui/hpw-ui/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock', 'ui/hpw-ui/src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-registry-
 
       - name: Run core library tests
         shell: pwsh
@@ -65,9 +78,32 @@ jobs:
           $dlDir = Join-Path $env:RUNNER_TEMP 'hpw_deps'
           New-Item -ItemType Directory -Force -Path $stageDir, $dlDir | Out-Null
 
+          function Assert-Sha256Pin {
+            param(
+              [Parameter(Mandatory = $true)][string]$FilePath,
+              [string]$ExpectedHex,
+              [Parameter(Mandatory = $true)][string]$VarName
+            )
+            $actual = (Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "SHA256($FilePath) = $actual"
+            if ([string]::IsNullOrWhiteSpace($ExpectedHex)) {
+              Write-Host "::warning::$VarName is not set; pin exact 64-hex SHA-256 to enforce fail-closed archive verification."
+              return
+            }
+            $pin = $ExpectedHex.Trim().ToLowerInvariant()
+            if ($pin -notmatch '^[0-9a-f]{64}$') {
+              throw "$VarName must be a 64-character hex SHA-256 digest (got '$ExpectedHex')"
+            }
+            if ($actual -ne $pin) {
+              throw "SHA-256 mismatch for $FilePath! expected=$pin actual=$actual"
+            }
+            Write-Host "Verified $VarName SHA-256 pin."
+          }
+
           $xrayZip = Join-Path $dlDir 'Xray-windows-64.zip'
           $xrayUrl = "https://github.com/XTLS/Xray-core/releases/download/$env:XRAY_VERSION/Xray-windows-64.zip"
           Invoke-WebRequest -Uri $xrayUrl -OutFile $xrayZip
+          Assert-Sha256Pin -FilePath $xrayZip -ExpectedHex $env:XRAY_WINDOWS_ZIP_SHA256 -VarName 'XRAY_WINDOWS_ZIP_SHA256'
           $xrayExtract = Join-Path $dlDir 'xray'
           Expand-Archive -Path $xrayZip -DestinationPath $xrayExtract -Force
 
@@ -82,6 +118,7 @@ jobs:
           $wintunZip = Join-Path $dlDir "wintun-$env:WINTUN_VERSION.zip"
           $wintunUrl = "https://www.wintun.net/builds/wintun-$env:WINTUN_VERSION.zip"
           Invoke-WebRequest -Uri $wintunUrl -OutFile $wintunZip
+          Assert-Sha256Pin -FilePath $wintunZip -ExpectedHex $env:WINTUN_ZIP_SHA256 -VarName 'WINTUN_ZIP_SHA256'
           $wintunExtract = Join-Path $dlDir 'wintun'
           Expand-Archive -Path $wintunZip -DestinationPath $wintunExtract -Force
 
@@ -89,6 +126,11 @@ jobs:
           if (-not (Test-Path $wintunDll)) {
             throw "Expected Wintun binary missing: $wintunDll"
           }
+          $wtSig = Get-AuthenticodeSignature -FilePath $wintunDll
+          if ($wtSig.Status -ne 'Valid') {
+            throw "wintun.dll Authenticode verification failed: status=$($wtSig.Status) msg=$($wtSig.StatusMessage)"
+          }
+          Write-Host "Verified wintun.dll Authenticode signature: $($wtSig.SignerCertificate.Subject)"
           Copy-Item -Path $wintunDll -Destination (Join-Path $stageDir 'wintun.dll') -Force
 
           $wintunLicense = Join-Path $wintunExtract 'wintun\LICENSE.txt'
@@ -132,7 +174,7 @@ jobs:
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
             foreach ($exe in @('hpw-ui.exe', 'hpwd.exe', 'hpw-tray.exe', 'new_hpw.exe')) {
               $target = Join-Path 'stage_dist' $exe
-              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $target
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 $target
               if ($LASTEXITCODE -ne 0) {
                 throw "signtool failed for $target (exit code $LASTEXITCODE)"
               }
@@ -180,7 +222,7 @@ jobs:
           $pfxPath = Join-Path $env:RUNNER_TEMP 'hpw-codesign-sfx.pfx'
           try {
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
-            & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 release_out\hpw-setup-win64.exe
+            & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 release_out\hpw-setup-win64.exe
             if ($LASTEXITCODE -ne 0) {
               throw "signtool failed for hpw-setup-win64.exe (exit code $LASTEXITCODE)"
             }
@@ -235,18 +277,16 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
-      - name: Cache Cargo dependencies and build artifacts
+      - name: Cache Cargo registry and git index
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-musl-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-musl-cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-musl-cargo-
+            ${{ runner.os }}-musl-cargo-registry-
 
       - name: Run core library tests
         run: cargo test --lib
@@ -282,25 +322,49 @@ jobs:
       contents: write
     env:
       HAS_PQ_RELEASE_KEY: ${{ secrets.HPW_RELEASE_KEY_JSON != '' }}
+      ALLOW_UNSAFE_STATELESS_WOTS: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsafe_stateless_wots == true }}
 
     steps:
-      - name: Resolve release tag and version
+      - name: Checkout repository metadata
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release tag against Cargo.toml
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RAW_INPUT: ${{ inputs.version }}
+          RAW_REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW="${{ inputs.version }}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW="${RAW_INPUT}"
           else
-            RAW="${{ github.ref_name }}"
+            RAW="${RAW_REF}"
           fi
           RAW="${RAW#refs/tags/}"
-          if [[ "$RAW" != v* ]]; then
+          if [[ ! "${RAW}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release version/tag format '${RAW}' (expected ^v?[0-9]+\\.[0-9]+\\.[0-9]+$)"
+            exit 1
+          fi
+          if [[ "${RAW}" != v* ]]; then
             TAG="v${RAW}"
           else
-            TAG="$RAW"
+            TAG="${RAW}"
           fi
           VERSION="${TAG#v}"
+
+          CARGO_VER="$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              print(tomllib.load(f)["package"]["version"])
+          PY
+          )"
+          if [ "${VERSION}" != "${CARGO_VER}" ]; then
+            echo "::error::Release version '${VERSION}' does not match Cargo.toml package.version '${CARGO_VER}'"
+            exit 1
+          fi
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -328,8 +392,20 @@ jobs:
           done
           (cd release_assets && sha256sum -c SHA256SUMS.txt)
 
-      - name: Sign Post-Quantum release manifest (optional)
-        if: env.HAS_PQ_RELEASE_KEY == 'true'
+      # SECURITY NOTE: WOTS+ / Merkle PQ signing keys are strictly stateful (one-time leaves).
+      # Storing an immutable HPW_RELEASE_KEY_JSON in GitHub Actions secrets causes every CI run
+      # to reuse the same WOTS+ leaf index, which breaks post-quantum unforgeability!
+      # Default workflow: publish unsigned-manifest assets, download them locally, sign
+      # `manifest.nhpwsig` OFFLINE with a stateful key that increments/persists its leaf index,
+      # and upload `manifest.nhpwsig` to the GitHub Release.
+      - name: Notice when offline PQ signing is expected
+        if: env.ALLOW_UNSAFE_STATELESS_WOTS != 'true'
+        shell: bash
+        run: |
+          echo "::notice::CI PQ manifest signing is disabled by default to protect stateful WOTS+ one-time leaves. Sign manifest.nhpwsig offline and attach it to the release."
+
+      - name: Sign Post-Quantum release manifest (UNSAFE stateless CI override only)
+        if: env.ALLOW_UNSAFE_STATELESS_WOTS == 'true' && env.HAS_PQ_RELEASE_KEY == 'true'
         shell: bash
         env:
           HPW_RELEASE_KEY_JSON: ${{ secrets.HPW_RELEASE_KEY_JSON }}
@@ -337,6 +413,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          echo "::warning::UNSAFE stateless WOTS+ CI signing enabled! Rotating/updating HPW_RELEASE_KEY_JSON immediately is required to avoid WOTS+ one-time leaf reuse."
           WORK_DIR="$(mktemp -d "${RUNNER_TEMP}/hpw-pq-sign.XXXXXX")"
           KEY_FILE="${WORK_DIR}/release_key.json"
           trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -357,12 +434,30 @@ jobs:
 
           test -s release_assets/manifest.nhpwsig
 
+      - name: Skip publishing if offline-signed manifest already exists
+        id: check_existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'manifest.nhpwsig'; then
+            echo "::notice::Release ${RELEASE_TAG} already contains offline-signed manifest.nhpwsig; skipping overwrite to preserve signature integrity."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
+        if: steps.check_existing.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: HPW ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
+          # Keep false so default offline-signed releases succeed without manifest.nhpwsig;
+          # mandatory release assets above are already asserted via `test -s` + `sha256sum -c`.
           fail_on_unmatched_files: false
           files: |
             release_assets/hpw-setup-win64.exe

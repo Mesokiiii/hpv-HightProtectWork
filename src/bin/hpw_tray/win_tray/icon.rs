@@ -25,7 +25,7 @@ extern "system" {
 }
 
 /// RAII wrapper around a tray `HICON`, calling `DestroyIcon` if extracted from disk.
-pub(super) struct TrayAppIcon {
+pub(crate) struct TrayAppIcon {
     pub(super) handle: HICON,
     owned: bool,
 }

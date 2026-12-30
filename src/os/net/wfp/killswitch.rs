@@ -5,7 +5,7 @@ pub use super::config::KillSwitchConfig;
 use super::filters::WfpRuleSpec;
 use super::guids::NEW_HPW_SUBLAYER_GUID;
 use super::session::WfpDynamicSession;
-use crate::os::net::OsNetResult;
+use crate::os::net::{OsNetError, OsNetResult};
 
 /// High-level VPN kill switch backed by a persistent dynamic kernel-cleaned WFP session.
 ///
@@ -37,6 +37,11 @@ impl KillSwitch {
 
     /// Arms or atomically re-arms the kill switch and returns the active filter rule count.
     pub fn arm(&mut self, config: &KillSwitchConfig) -> OsNetResult<usize> {
+        if self.session.is_some() && (self.dry_run || config.dry_run) {
+            return Err(OsNetError::InvalidState(
+                "cannot switch between live WFP session and dry-run while armed",
+            ));
+        }
         if self.dry_run || config.dry_run {
             let builder = WfpTransactionBuilder::from_config(NEW_HPW_SUBLAYER_GUID, config);
             builder.validate()?;

@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::updater::core_mgr::staging_fs::{symlink_meta_opt, sync_parent_dir, unique_temp_path};
 use crate::updater::error::UpdateError;
 
 /// Outcome of a post-update health check + automatic rollback guard.
@@ -20,27 +21,33 @@ pub fn backup_path_for(dest_path: &Path) -> PathBuf {
     append_suffix(dest_path, ".prev")
 }
 
-/// Computes the temporary quarantine path `<dest_path>.failed` used during rollback.
+/// Computes the legacy quarantine path `<dest_path>.failed`.
 pub(crate) fn failed_path_for(dest_path: &Path) -> PathBuf {
     append_suffix(dest_path, ".failed")
 }
 
 /// Atomically restores `<dest_path>.prev` back over `dest_path`.
 ///
-/// On Windows, moving a live executable aside to `.failed` before renaming `.prev` into
-/// place permits safe recovery even when the newly launched binary is still mapped.
+/// Uses `symlink_metadata`, a unique `.failed.<pid>.<rand>` quarantine path, and propagates
+/// restore failures if moving the quarantined file back fails.
 pub fn rollback_previous(dest_path: &Path) -> Result<PathBuf, UpdateError> {
     let prev_path = backup_path_for(dest_path);
-    let prev_meta = fs::symlink_metadata(&prev_path).map_err(|_| UpdateError::NoBackupAvailable)?;
+    let prev_meta = symlink_meta_opt(&prev_path)?.ok_or(UpdateError::NoBackupAvailable)?;
     if !prev_meta.file_type().is_file() {
         return Err(UpdateError::NoBackupAvailable);
     }
 
-    let failed_path = failed_path_for(dest_path);
-    let moved_broken = if dest_path.exists() {
-        if failed_path.exists() {
-            let _ = fs::remove_file(&failed_path);
-        }
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or(UpdateError::InvalidAsset("destination path missing valid filename"))?;
+    let failed_path = unique_temp_path(parent, fname, "failed")?;
+    let moved_broken = if symlink_meta_opt(dest_path)?.is_some() {
         fs::rename(dest_path, &failed_path)?;
         true
     } else {
@@ -49,7 +56,8 @@ pub fn rollback_previous(dest_path: &Path) -> Result<PathBuf, UpdateError> {
 
     if let Err(err) = fs::rename(&prev_path, dest_path) {
         if moved_broken {
-            let _ = fs::rename(&failed_path, dest_path);
+            fs::rename(&failed_path, dest_path).map_err(UpdateError::from)?;
+            sync_parent_dir(dest_path);
         }
         return Err(UpdateError::from(err));
     }
@@ -57,6 +65,7 @@ pub fn rollback_previous(dest_path: &Path) -> Result<PathBuf, UpdateError> {
     if moved_broken {
         let _ = fs::remove_file(&failed_path);
     }
+    sync_parent_dir(dest_path);
     Ok(dest_path.to_path_buf())
 }
 
@@ -76,10 +85,22 @@ where
     }
 }
 
-/// Best-effort removal of `<dest_path>.prev` and `<dest_path>.failed` after verified health.
+/// Best-effort removal of `<dest_path>.prev` and `.failed` quarantine files after verified health.
 pub fn cleanup_backup(dest_path: &Path) {
     let _ = fs::remove_file(backup_path_for(dest_path));
     let _ = fs::remove_file(failed_path_for(dest_path));
+    if let (Some(parent), Some(fname)) = (dest_path.parent(), dest_path.file_name().and_then(|n| n.to_str())) {
+        let prefix = format!("{fname}.");
+        if let Ok(rd) = fs::read_dir(parent) {
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                let s = name.to_string_lossy();
+                if s.starts_with(&prefix) && s.ends_with(".failed") {
+                    let _ = fs::remove_file(ent.path());
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn append_suffix(path: &Path, suffix: &str) -> PathBuf {

@@ -119,7 +119,9 @@ pub fn detect_geodata_caps(xray_exe: Option<&Path>, data_dir: Option<&Path>) -> 
 
 fn read_bounded_file(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() { return None; }
+    let len = meta.len();
     if len == 0 || len > MAX_GEODATA_BYTES { return None; }
     let mut buf = Vec::with_capacity(len as usize);
     file.take(MAX_GEODATA_BYTES).read_to_end(&mut buf).ok()?;

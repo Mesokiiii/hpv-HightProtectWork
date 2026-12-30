@@ -1,6 +1,7 @@
 //! Fast table-driven URL percent-decoder/encoder and zero-alloc SWAR `QueryIter`.
 
 use crate::lowlevel::bits::find_byte_swar;
+use crate::protocol::error::ProtocolError;
 
 #[repr(C, align(64))]
 struct HexLut([u8; 256]);
@@ -24,12 +25,12 @@ const fn make_hex_lut() -> HexLut {
 static HEX_LUT: HexLut = make_hex_lut();
 static HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-/// Decodes `%XX` sequences into a UTF-8 `String` without touching literal `+`.
-/// Fast-paths inputs containing no `%` bytes via SWAR scan + single memcpy.
-pub fn percent_decode(input: &str) -> String {
+/// Decodes `%XX` sequences into a UTF-8 `String` without touching literal `+`,
+/// returning `Err(ProtocolError::InvalidUtf8)` on invalid UTF-8 byte sequences.
+pub fn percent_decode_strict(input: &str) -> Result<String, ProtocolError> {
     let bytes = input.as_bytes();
     if find_byte_swar(bytes, b'%').is_none() {
-        return input.to_owned();
+        return Ok(input.to_owned());
     }
     let mut out = Vec::with_capacity(bytes.len());
     let lut = &HEX_LUT.0;
@@ -47,10 +48,12 @@ pub fn percent_decode(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    match String::from_utf8(out) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    }
+    String::from_utf8(out).map_err(|_| ProtocolError::InvalidUtf8)
+}
+
+/// Decodes `%XX` sequences without touching literal `+` (returns empty on invalid UTF-8).
+pub fn percent_decode(input: &str) -> String {
+    percent_decode_strict(input).unwrap_or_default()
 }
 
 /// Encodes non-unreserved bytes per RFC 3986 (`A-Z a-z 0-9 - . _ ~` unescaped).

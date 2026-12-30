@@ -46,8 +46,9 @@ fn xray_sanitizer_enforces_p0_floor_case_insensitive_download_and_strips_hosts_r
         r#""outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"vpn.example.com","port":443}]},"#,
         r#""streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"vpn.example.com","allowInsecure":true},"#,
         r#""xhttpSettings":{"path":"/xh","Extra":{"DownloadSettings":{"security":"tls","#,
-        r#""TlsSettings":{"serverName":"dl.example.com","AllowInsecure":true}}}}}},"#,
-        r#"{"tag":"direct","protocol":"freedom","settings":{"Redirect":"127.0.0.1:22","domainStrategy":"UseIP"}}],"#,
+        r#""TlsSettings":{"serverName":"dl.example.com","AllowInsecure":true,"masterKeyLog":"/tmp/k"}}}}}},"#,
+        r#"{"tag":"direct","protocol":"freedom","settings":{"Redirect":"127.0.0.1:22","domainStrategy":"UseIP"}},"#,
+        r#"{"tag":"frag-out","protocol":"freedom","settings":{"Redirect":"127.0.0.1:22","domainStrategy":"UseIP"}}],"#,
         r#""routing":{"rules":[{"type":"field","ip":["127.0.0.1/32"],"outboundTag":"proxy"}]},"#,
         r#""observatory":{"subjectSelector":["proxy"],"probeUrl":"http://127.0.0.1:8080"}}"#
     );
@@ -71,10 +72,13 @@ fn xray_sanitizer_enforces_p0_floor_case_insensitive_download_and_strips_hosts_r
         .and_then(JsonVal::as_bool);
     assert_eq!(dl_allow, Some(false), "DownloadSettings AllowInsecure must be forced false");
     assert!(!sanitized.to_ascii_lowercase().contains("\"allowinsecure\":true"));
-
-    let freedom_set = outbounds[1].get("settings").and_then(JsonVal::as_object).unwrap();
-    assert!(!freedom_set.iter().any(|(k, _)| k.eq_ignore_ascii_case("redirect")));
-    assert!(freedom_set.iter().any(|(k, _)| k == "domainStrategy"));
+    assert!(!sanitized.contains("masterKeyLog"), "masterKeyLog must be blocked");
+    assert_eq!(outbounds[0].get("tag").and_then(JsonVal::as_str), Some("proxy"));
+    let frag_set = outbounds[1].get("settings").and_then(JsonVal::as_object).unwrap();
+    assert!(!frag_set.iter().any(|(k, _)| k.eq_ignore_ascii_case("redirect")));
+    assert!(frag_set.iter().any(|(k, _)| k == "domainStrategy"));
+    let sys_direct = outbounds.iter().find(|o| o.get("tag").and_then(JsonVal::as_str) == Some("direct")).unwrap();
+    assert!(sys_direct.get("settings").is_none(), "provider direct hijack must be replaced by clean system direct");
 
     let dns_obj = root.get("dns").and_then(JsonVal::as_object).unwrap();
     assert!(!dns_obj.iter().any(|(k, _)| k.eq_ignore_ascii_case("hosts")));

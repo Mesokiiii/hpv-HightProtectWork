@@ -1,7 +1,10 @@
 //! VMess URI parser (`vmess://<base64-json>`).
 
+use std::net::Ipv6Addr;
+
 use crate::protocol::error::ProtocolError;
 use crate::protocol::schemes::vmess_json::scan_json_object;
+use crate::protocol::uri::split::is_valid_host_chars;
 use crate::protocol::uri::{
     ascii_eq_ignore_case, decode_base64_flexible, zeroize_bytes, ProxyKind, ServerProfile,
 };
@@ -68,22 +71,31 @@ fn parse_vmess_json_bytes(decoded: &[u8]) -> Result<ServerProfile, ProtocolError
         }
     })?;
 
-    if add.trim().is_empty() {
+    let add_trim = add.trim();
+    if add_trim.is_empty() {
         return Err(ProtocolError::MissingField("add"));
     }
-    if id.trim().is_empty() {
+    let clean_host = validate_vmess_add(add_trim)?;
+    let id_trim = id.trim();
+    if id_trim.is_empty() {
         return Err(ProtocolError::MissingField("id"));
     }
-    let port: u16 = port_str
-        .trim()
+    if id_trim.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err(ProtocolError::InvalidField("id"));
+    }
+    let p_trim = port_str.trim();
+    if p_trim.is_empty() || !p_trim.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProtocolError::InvalidField("port"));
+    }
+    let port: u16 = p_trim
         .parse()
         .map_err(|_| ProtocolError::InvalidField("port"))?;
     if port == 0 {
         return Err(ProtocolError::InvalidField("port"));
     }
 
-    let mut profile = ServerProfile::new(ProxyKind::Vmess, add.trim().to_owned(), port);
-    profile.uuid_or_user = id.trim().to_owned();
+    let mut profile = ServerProfile::new(ProxyKind::Vmess, clean_host, port);
+    profile.uuid_or_user = id_trim.to_owned();
     profile.network = if net.is_empty() { "tcp".to_owned() } else { net };
     profile.security = if tls.is_empty() { "none".to_owned() } else { tls };
     profile.sni = if sni.is_empty() && ascii_eq_ignore_case(&profile.security, "tls") {
@@ -106,4 +118,19 @@ fn parse_vmess_json_bytes(decoded: &[u8]) -> Result<ServerProfile, ProtocolError
 
     profile.finalize_id();
     Ok(profile)
+}
+
+fn validate_vmess_add(add: &str) -> Result<String, ProtocolError> {
+    if let Some(inner) = add.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        inner.parse::<Ipv6Addr>().map_err(|_| ProtocolError::InvalidField("add"))?;
+        return Ok(inner.to_owned());
+    }
+    if add.contains(':') {
+        add.parse::<Ipv6Addr>().map_err(|_| ProtocolError::InvalidField("add"))?;
+        return Ok(add.to_owned());
+    }
+    if !is_valid_host_chars(add) {
+        return Err(ProtocolError::InvalidField("add"));
+    }
+    Ok(add.to_owned())
 }

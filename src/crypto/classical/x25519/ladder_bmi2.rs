@@ -14,10 +14,9 @@ const BASEPOINT_FE64: Fe64 = Fe64([9, 0, 0, 0]);
 #[inline(always)]
 unsafe fn ladder_core<const BASEPOINT: bool>(scalar: &[u8; 32], x_1: Fe64) -> [u8; 32] {
     let mut k = clamp_scalar(scalar);
-    let mut x_2 = Fe64::ONE;
-    let mut z_2 = Fe64::ZERO;
-    let mut x_3 = x_1;
-    let mut z_3 = Fe64::ONE;
+    let (mut x_2, mut z_2, mut x_3, mut z_3) = (Fe64::ONE, Fe64::ZERO, x_1, Fe64::ONE);
+    let (mut a, mut aa, mut b, mut bb, mut e) = (Fe64::ZERO, Fe64::ZERO, Fe64::ZERO, Fe64::ZERO, Fe64::ZERO);
+    let (mut c, mut d, mut da, mut cb, mut diff_sq) = (Fe64::ZERO, Fe64::ZERO, Fe64::ZERO, Fe64::ZERO, Fe64::ZERO);
     let mut swap: u8 = 0;
 
     let mut t: usize = 255;
@@ -28,37 +27,29 @@ unsafe fn ladder_core<const BASEPOINT: bool>(scalar: &[u8; 32], x_1: Fe64) -> [u
         Fe64::ct_swap_pair(&mut x_2, &mut x_3, &mut z_2, &mut z_3, swap);
         swap = k_t;
 
-        let a = x_2.add(z_2);
-        let aa = a.square();
-        let b = x_2.sub(z_2);
-        let bb = b.square();
-        let e = aa.sub(bb);
-        let c = x_3.add(z_3);
-        let d = x_3.sub(z_3);
-        let da = d.mul(a);
-        let cb = c.mul(b);
+        a = x_2.add(z_2);
+        aa = a.square();
+        b = x_2.sub(z_2);
+        bb = b.square();
+        e = aa.sub(bb);
+        c = x_3.add(z_3);
+        d = x_3.sub(z_3);
+        da = d.mul(a);
+        cb = c.mul(b);
 
         x_3 = da.add(cb).square();
-        let diff_sq = da.sub(cb).square();
-        z_3 = if BASEPOINT {
-            diff_sq.mul_small(9)
-        } else {
-            x_1.mul(diff_sq)
-        };
+        diff_sq = da.sub(cb).square();
+        z_3 = if BASEPOINT { diff_sq.mul_small(9) } else { x_1.mul(diff_sq) };
         x_2 = aa.mul(bb);
         z_2 = e.mul(aa.add(e.mul_small(A24)));
     }
 
     Fe64::ct_swap_pair(&mut x_2, &mut x_3, &mut z_2, &mut z_3, swap);
-
     let out = x_2.mul(invert_fe64(z_2)).to_bytes();
 
-    k.zeroize();
-    x_2.zeroize();
-    z_2.zeroize();
-    x_3.zeroize();
-    z_3.zeroize();
-
+    k.zeroize(); x_2.zeroize(); z_2.zeroize(); x_3.zeroize(); z_3.zeroize();
+    a.zeroize(); aa.zeroize(); b.zeroize(); bb.zeroize(); e.zeroize();
+    c.zeroize(); d.zeroize(); da.zeroize(); cb.zeroize(); diff_sq.zeroize();
     out
 }
 

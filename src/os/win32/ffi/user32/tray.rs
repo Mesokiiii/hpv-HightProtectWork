@@ -63,11 +63,19 @@ impl NOTIFYICONDATAW {
         }
     }
 
-    /// Writes a UTF-8 tooltip into `szTip` (truncated to 127 UTF-16 code units + NUL).
+    /// Writes a UTF-8 tooltip into `szTip` (truncated to 127 UTF-16 code units + NUL,
+    /// never splitting a UTF-16 surrogate pair).
     pub fn set_tip(&mut self, text: &str) {
         self.szTip.fill(0);
-        for (dst, ch) in self.szTip[..127].iter_mut().zip(text.encode_utf16()) {
-            *dst = ch;
+        let mut pos = 0usize;
+        let mut tmp = [0u16; 2];
+        for ch in text.chars() {
+            let units = ch.encode_utf16(&mut tmp);
+            if pos + units.len() > 127 {
+                break;
+            }
+            self.szTip[pos..pos + units.len()].copy_from_slice(units);
+            pos += units.len();
         }
     }
 }

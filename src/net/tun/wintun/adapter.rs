@@ -106,7 +106,8 @@ pub struct WintunSession {
     handle: WintunSessionHandle,
 }
 
-// SAFETY: Wintun supports concurrent send and receive on a single active session handle.
+// SAFETY: Wintun allows 1 concurrent RX + 1 concurrent TX thread on a session handle.
+// Callers must NOT invoke RX methods concurrently from multiple threads (nor TX from multiple threads).
 unsafe impl Send for WintunSession {}
 unsafe impl Sync for WintunSession {}
 

@@ -8,6 +8,7 @@ use crate::ipc::wire::json_mini::JsonVal;
 use crate::ipc::IpcError;
 
 use super::response::{obj_resp, opt_to_json, req_u64, u64_to_i64, IpcResponse};
+use super::schema_validate::has_unsafe_ctrl;
 
 /// Redacted subscription metadata safe for IPC/UI display (raw secret `url` excluded).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,14 +75,14 @@ impl RedactedSubscription {
             expire: req_u64(val, "expire")?,
             profile_title: val.opt_str("profile_title")?,
             update_interval_hours: opt_u32(val, "update_interval_hours")?,
-            support_url: val.opt_str("support_url")?,
-            web_page_url: val.opt_str("web_page_url")?,
+            support_url: opt_safe_url(val, "support_url", true)?,
+            web_page_url: opt_safe_url(val, "web_page_url", false)?,
             announce: val.opt_str("announce")?,
-            announce_url: val.opt_str("announce_url")?,
+            announce_url: opt_safe_url(val, "announce_url", false)?,
             theme_url: val.opt_str("theme_url")?,
             routing_url: val.opt_str("routing_url")?,
-            profile_icon_url: val.opt_str("profile_icon_url")?,
-            renew_url: val.opt_str("renew_url")?,
+            profile_icon_url: opt_safe_url(val, "profile_icon_url", false)?,
+            renew_url: opt_safe_url(val, "renew_url", false)?,
             fallback_url: val.opt_str("fallback_url")?,
             provider_id: val.opt_str("provider_id")?,
             hwid_required: opt_bool(val, "hwid_required")?,
@@ -131,4 +132,12 @@ fn opt_bool(val: &JsonVal, key: &str) -> Result<bool, IpcError> {
         Some(JsonVal::Bool(b)) => Ok(*b),
         Some(_) => Err(IpcError::InvalidSchema(format!("field '{key}' must be bool or null"))),
     }
+}
+
+fn opt_safe_url(val: &JsonVal, key: &str, allow_tg: bool) -> Result<Option<String>, IpcError> {
+    let Some(u) = val.opt_str(key)? else { return Ok(None); };
+    if has_unsafe_ctrl(&u) { return Err(IpcError::InvalidSchema(format!("field '{key}' contains control/bidi chars"))); }
+    let lower = u.to_ascii_lowercase();
+    let ok = (lower.starts_with("https://") && u.len() > 8) || (allow_tg && lower.starts_with("tg://") && u.len() > 5);
+    if ok { Ok(Some(u)) } else { Err(IpcError::InvalidSchema(format!("field '{key}' scheme is not allowed"))) }
 }

@@ -1,26 +1,24 @@
-//! Win32 window procedure, button command routing, and system tray event dispatch.
+//! Win32 window procedure (panic-guarded, reentrancy-safe via `Rc<RefCell<WindowState>>`).
 
-#[cfg(windows)]
-use crate::app::daemon::controller::DaemonController;
-#[cfg(windows)]
-use crate::app::ui::dashboard::ConnectionPhase;
-#[cfg(windows)]
-use crate::app::ui::theme::{
-    ThemeResources, ID_BTN_CONNECT, ID_BTN_IMPORT, TIMER_REFRESH_ID, WM_CTLCOLOREDIT, WM_TRAY_ICON,
+#[cfg(windows)] use core::cell::RefCell;
+#[cfg(windows)] use std::rc::Rc;
+
+#[cfg(windows)] use crate::app::daemon::controller::DaemonController;
+#[cfg(windows)] use crate::app::ui::theme::{ThemeResources, TIMER_REFRESH_ID, WM_CTLCOLOREDIT, WM_TRAY_ICON};
+#[cfg(windows)] use crate::app::ui::tray::TrayIcon;
+#[cfg(windows)] use crate::app::ui::win32_controls::DashboardControls;
+#[cfg(windows)] use crate::app::ui::win32_dispatch::{handle_command, handle_tray_msg, refresh_ui};
+#[cfg(windows)] use crate::os::win32::ffi::types::{HDC, HWND, LPARAM, LRESULT, UINT, WPARAM};
+#[cfg(windows)] use crate::os::win32::ffi::user32::{
+    DefWindowProcW, DestroyWindow, FillRect, GetClientRect, GetWindowLongPtrW, KillTimer,
+    PostQuitMessage, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, RECT, SW_HIDE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_ERASEBKGND, WM_TIMER,
 };
-#[cfg(windows)]
-use crate::app::ui::tray::{TrayAction, TrayIcon};
-#[cfg(windows)]
-use crate::app::ui::win32_controls::DashboardControls;
-#[cfg(windows)]
-use crate::os::win32::ffi::types::{HDC, HWND, LPARAM, LRESULT, UINT, WPARAM};
-#[cfg(windows)]
-use crate::os::win32::ffi::user32::{
-    DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, PostQuitMessage,
-    SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, SW_HIDE, SW_RESTORE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_RBUTTONUP, WM_TIMER,
-};
+
+#[cfg(windows)] const WM_NCDESTROY: UINT = 0x0082;
+#[cfg(windows)] pub(super) const WM_APP_QUIT: UINT = WM_APP + 2;
+#[cfg(windows)] const BN_CLICKED: usize = 0;
 
 #[cfg(windows)]
 pub(super) struct WindowState {
@@ -28,46 +26,67 @@ pub(super) struct WindowState {
     pub(super) theme: ThemeResources,
     pub(super) controls: DashboardControls,
     pub(super) tray: Option<TrayIcon>,
+    pub(super) ui_notice: Option<String>,
+    pub(super) menu_open: bool,
 }
 
 #[cfg(windows)]
-pub(super) unsafe extern "system" fn wnd_proc(
-    hwnd: HWND,
-    msg: UINT,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let ptr_state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState;
-    if ptr_state.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let state = &mut *ptr_state;
+pub(super) type SharedWindowState = Rc<RefCell<WindowState>>;
 
+#[cfg(windows)]
+pub(super) unsafe extern "system" fn wnd_proc(
+    hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or(0)
+}
+
+#[cfg(windows)]
+unsafe fn clone_state(hwnd: HWND) -> Option<SharedWindowState> {
+    let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SharedWindowState;
+    if raw.is_null() { None } else { Some(Rc::clone(&*raw)) }
+}
+
+#[cfg(windows)]
+unsafe fn wnd_proc_inner(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SharedWindowState;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        if !raw.is_null() { drop(Box::from_raw(raw)); }
+        return 0;
+    }
+    let Some(shared) = clone_state(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam); };
     match msg {
-        WM_COMMAND => handle_command(hwnd, state, wparam & 0xFFFF),
-        WM_TIMER => {
-            refresh_ui(hwnd, state);
+        WM_COMMAND => {
+            if ((wparam >> 16) & 0xFFFF) == BN_CLICKED { handle_command(hwnd, &shared, wparam & 0xFFFF); }
             0
         }
-        WM_TRAY_ICON => handle_tray_msg(hwnd, state, (lparam as u32) & 0xFFFF),
-        WM_CTLCOLORSTATIC => {
-            let is_banner = lparam as HWND == state.controls.lbl_banner;
-            state.theme.style_static(wparam as HDC, is_banner) as LRESULT
+        WM_TIMER => { refresh_ui(hwnd, &shared); 0 }
+        WM_TRAY_ICON => { handle_tray_msg(hwnd, &shared, (lparam as u32) & 0xFFFF); 0 }
+        WM_ERASEBKGND => {
+            let brush = shared.borrow().theme.bg_brush;
+            let mut rc = RECT::default();
+            if GetClientRect(hwnd, &mut rc) != 0 { let _ = FillRect(wparam as HDC, &rc, brush); }
+            1
         }
-        WM_CTLCOLOREDIT => state.theme.style_edit(wparam as HDC) as LRESULT,
-        WM_CTLCOLORBTN | WM_CTLCOLORDLG => state.theme.bg_brush as LRESULT,
+        WM_CTLCOLORSTATIC => {
+            let s = shared.borrow();
+            s.theme.style_static(wparam as HDC, lparam as HWND == s.controls.lbl_banner) as LRESULT
+        }
+        WM_CTLCOLOREDIT => shared.borrow().theme.style_edit(wparam as HDC) as LRESULT,
+        WM_CTLCOLORBTN | WM_CTLCOLORDLG => shared.borrow().theme.bg_brush as LRESULT,
+        WM_APP_QUIT => { let _ = DestroyWindow(hwnd); 0 }
         WM_CLOSE => {
-            if state.tray.is_some() {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            } else {
-                let _ = DestroyWindow(hwnd);
-            }
+            let has_tray = shared.borrow().tray.is_some();
+            if has_tray { let _ = ShowWindow(hwnd, SW_HIDE); } else { let _ = DestroyWindow(hwnd); }
             0
         }
         WM_DESTROY => {
             let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(ptr_state));
+            let tray = shared.borrow_mut().tray.take();
+            drop(tray);
             PostQuitMessage(0);
             0
         }
@@ -75,74 +94,8 @@ pub(super) unsafe extern "system" fn wnd_proc(
     }
 }
 
-#[cfg(windows)]
-fn handle_command(hwnd: HWND, state: &mut WindowState, id: usize) -> LRESULT {
-    match id {
-        ID_BTN_CONNECT => {
-            if let Err(err) = state.controller.toggle_connect() {
-                state.controls.set_notice(&format!("Toggle error: {err}"));
-            }
-            refresh_ui(hwnd, state);
-        }
-        ID_BTN_IMPORT => {
-            let raw = state.controls.read_uri_input();
-            let input = raw.trim();
-            if is_http_subscription_url(input) {
-                match state.controller.import_subscription_url(input) {
-                    Ok((_, summary)) => state.controls.set_notice(&summary),
-                    Err(e) => state.controls.set_notice(&format!("Sub error: {e}")),
-                }
-            } else {
-                match state.controller.import_uri(input) {
-                    Ok(p) => state.controls.set_notice(&format!("Imported {} ({}:{})", p.name, p.host, p.port)),
-                    Err(e) => state.controls.set_notice(&format!("Import error: {e}")),
-                }
-            }
-            refresh_ui(hwnd, state);
-        }
-        _ => {}
-    }
-    0
-}
-
-#[cfg(windows)]
-fn is_http_subscription_url(s: &str) -> bool {
+/// Returns `true` strictly for `https://` subscription URLs (rejects plaintext `http://`).
+pub(crate) fn is_https_subscription_url(s: &str) -> bool {
     let b = s.as_bytes();
-    (b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://"))
-        || (b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://"))
-}
-
-#[cfg(windows)]
-fn handle_tray_msg(hwnd: HWND, state: &mut WindowState, event: u32) -> LRESULT {
-    if event == WM_LBUTTONDBLCLK {
-        unsafe { let _ = ShowWindow(hwnd, SW_RESTORE); }
-        return 0;
-    }
-    if event == WM_RBUTTONUP {
-        let connected = state.controller.dashboard_snapshot().phase == ConnectionPhase::Connected;
-        let action = state
-            .tray
-            .as_ref()
-            .map_or(TrayAction::None, |t| t.show_context_menu(connected));
-        match action {
-            TrayAction::ShowWindow => unsafe { let _ = ShowWindow(hwnd, SW_RESTORE); },
-            TrayAction::ToggleConnect => {
-                let _ = state.controller.toggle_connect();
-                refresh_ui(hwnd, state);
-            }
-            TrayAction::Quit => unsafe { let _ = DestroyWindow(hwnd); },
-            TrayAction::None => {}
-        }
-    }
-    0
-}
-
-#[cfg(windows)]
-pub(super) fn refresh_ui(hwnd: HWND, state: &mut WindowState) {
-    let snap = state.controller.dashboard_snapshot();
-    // SAFETY: `hwnd` is the live main window handle received by `wnd_proc`.
-    unsafe { state.controls.sync(hwnd, &snap); }
-    if let Some(tray) = state.tray.as_mut() {
-        tray.set_tooltip(&format!("new_hpw — {}", snap.phase.as_str()));
-    }
+    b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://")
 }

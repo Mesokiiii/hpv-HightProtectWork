@@ -64,17 +64,23 @@ pub struct ThemeResources {
 #[cfg(windows)]
 impl ThemeResources {
     /// Allocates GDI brushes and Segoe UI ClearType fonts for the dark dashboard.
-    pub fn create() -> Self {
+    pub fn create() -> Result<Self, String> {
         let face = to_wide_null("Segoe UI");
         // SAFETY: Valid Win32 GDI creation calls with NUL-terminated UTF-16 typeface.
         unsafe {
             let bg_brush = CreateSolidBrush(COLOR_BG);
             let surface_brush = CreateSolidBrush(COLOR_SURFACE);
             let input_brush = CreateSolidBrush(COLOR_INPUT_BG);
+            if bg_brush.is_null() || surface_brush.is_null() || input_brush.is_null() {
+                if !bg_brush.is_null() { let _ = DeleteObject(bg_brush); }
+                if !surface_brush.is_null() { let _ = DeleteObject(surface_brush); }
+                if !input_brush.is_null() { let _ = DeleteObject(input_brush); }
+                return Err("CreateSolidBrush failed".to_string());
+            }
             let raw_ui = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
             let raw_title = CreateFontW(-19, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
             let fallback = GetStockObject(DEFAULT_GUI_FONT);
-            Self {
+            Ok(Self {
                 bg_brush,
                 surface_brush,
                 input_brush,
@@ -82,7 +88,7 @@ impl ThemeResources {
                 title_font: if raw_title.is_null() { fallback } else { raw_title },
                 owns_ui_font: !raw_ui.is_null(),
                 owns_title_font: !raw_title.is_null(),
-            }
+            })
         }
     }
 

@@ -24,7 +24,9 @@ impl Transcript {
         let mut sha3 = Sha3_512::new();
         let mut blake3 = Blake3Hasher::new();
 
-        let len_bytes = (protocol_label.len() as u32).to_le_bytes();
+        let len_bytes = u32::try_from(protocol_label.len())
+            .expect("protocol label exceeds u32::MAX")
+            .to_le_bytes();
         sha3.update(TRANSCRIPT_DOMAIN_PREFIX);
         sha3.update(&len_bytes);
         sha3.update(protocol_label);
@@ -45,7 +47,9 @@ impl Transcript {
     /// Absorbs a labeled handshake message with unambiguous length-prefix framing
     /// into both `SHA3-512` and `BLAKE3`.
     pub fn absorb(&mut self, label: &[u8], data: &[u8]) {
-        let label_len = (label.len() as u32).to_le_bytes();
+        let label_len = u32::try_from(label.len())
+            .expect("transcript label exceeds u32::MAX")
+            .to_le_bytes();
         let data_len = (data.len() as u64).to_le_bytes();
 
         self.sha3.update(&label_len);

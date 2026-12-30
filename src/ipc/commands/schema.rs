@@ -5,9 +5,7 @@ use crate::ipc::IpcError;
 
 pub use super::response::{IpcResponse, RedactedProfile, RedactedSubscription, StatsSnapshot};
 use super::schema_ext::{v2_cmd_from_json, v2_cmd_to_json};
-
-/// Maximum length for string fields such as profile IDs or proxy host:port.
-const MAX_FIELD_LEN: usize = 256;
+use super::schema_validate::{validate_host_port, validate_id_field};
 
 /// Strictly typed control-plane IPC commands accepted by the `new_hpw` daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +65,14 @@ impl IpcCommand {
             "ping" => Ok(Self::Ping),
             "status" => Ok(Self::Status),
             "connect" => Ok(Self::Connect {
-                profile_id: validate_field("profile_id", val.req_str("profile_id")?)?,
+                profile_id: validate_id_field("profile_id", val.req_str("profile_id")?)?,
                 tun_mode: val.req_bool("tun_mode")?,
             }),
             "disconnect" => Ok(Self::Disconnect),
             "set_kill_switch" => Ok(Self::SetKillSwitch { enabled: val.req_bool("enabled")? }),
             "set_system_proxy" => {
                 let host_port = match val.opt_str("host_port")? {
-                    Some(s) => Some(validate_field("host_port", &s)?),
+                    Some(s) => Some(validate_host_port(&s)?),
                     None => None,
                 };
                 Ok(Self::SetSystemProxy { host_port })
@@ -105,18 +103,4 @@ pub(super) fn obj_cmd(name: &str, mut fields: Vec<(String, JsonVal)>) -> JsonVal
     entries.push(("cmd".into(), JsonVal::Str(name.into())));
     entries.append(&mut fields);
     JsonVal::Object(entries)
-}
-
-pub(super) fn validate_field(name: &str, s: &str) -> Result<String, IpcError> {
-    if s.is_empty() || s.len() > MAX_FIELD_LEN {
-        return Err(IpcError::InvalidSchema(format!(
-            "field '{name}' length must be 1..={MAX_FIELD_LEN}"
-        )));
-    }
-    if s.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err(IpcError::InvalidSchema(format!(
-            "field '{name}' contains control characters"
-        )));
-    }
-    Ok(s.to_owned())
 }

@@ -91,19 +91,26 @@ fn enable_tcp_keepalive(stream: &TcpStream) {
     const SO_KEEPALIVE: i32 = 0x0008;
 
     extern "C" {
-        fn setsockopt(fd: i32, level: i32, optname: i32, optval: *const u8, optlen: u32) -> i32;
+        fn setsockopt(fd: i32, level: i32, optname: i32, optval: *const core::ffi::c_void, optlen: u32) -> i32;
     }
 
     let enabled: i32 = 1;
-    // SAFETY: Valid file descriptor from `TcpStream`; `enabled` lives across the syscall.
+    let fd = stream.as_raw_fd();
+    // SAFETY: Valid file descriptor from `TcpStream`; stack ints live across syscalls.
     unsafe {
-        let _ = setsockopt(
-            stream.as_raw_fd(),
-            SOL_SOCKET,
-            SO_KEEPALIVE,
-            (&enabled as *const i32).cast::<u8>(),
-            mem::size_of::<i32>() as u32,
-        );
+        let _ = setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (&enabled as *const i32).cast::<core::ffi::c_void>(), mem::size_of::<i32>() as u32);
+        #[cfg(target_os = "linux")]
+        {
+            const IPPROTO_TCP: i32 = 6;
+            const TCP_KEEPIDLE: i32 = 4;
+            const TCP_KEEPINTVL: i32 = 5;
+            const TCP_KEEPCNT: i32 = 6;
+            let (idle, intvl, cnt): (i32, i32, i32) = (60, 10, 5);
+            let sz = mem::size_of::<i32>() as u32;
+            let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (&idle as *const i32).cast::<core::ffi::c_void>(), sz);
+            let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (&intvl as *const i32).cast::<core::ffi::c_void>(), sz);
+            let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (&cnt as *const i32).cast::<core::ffi::c_void>(), sz);
+        }
     }
 }
 

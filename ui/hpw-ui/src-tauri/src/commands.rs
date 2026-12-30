@@ -17,10 +17,10 @@ pub mod vpn;
 pub use dashboard::{exit_ephemeral, get_dashboard_state, ui_ready};
 pub use dto::{
     ActionResult, ActionResultDto, DashboardPayload, ExportConfigDto, NetHealPayload,
-    PingResultDto, PqUpdatePayload, ProfileDto, ProfileSummary, RouteRuleDto, StatsPayload,
-    SubscriptionDto, ThemeAssetInput, ThemeItem, ThemeSwitchResult, UiSettingsDto,
+    PendingImportDto, PingResultDto, PqUpdatePayload, ProfileDto, ProfileSummary, RouteRuleDto,
+    StatsPayload, SubscriptionDto, ThemeAssetInput, ThemeItem, ThemeSwitchResult, UiSettingsDto,
 };
-pub use profiles::{confirm_import_uri, delete_profile, take_pending_import};
+pub use profiles::{confirm_import_uri, delete_profile, preview_import_uri, take_pending_import};
 pub use settings::{
     get_settings, list_route_rules, reset_settings, save_route_rules, save_settings,
 };

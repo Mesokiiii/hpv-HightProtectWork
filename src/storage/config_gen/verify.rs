@@ -53,6 +53,9 @@ pub fn verify_executable_path(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| StorageError::SecurityViolation("non-UTF8 executable name".into()))?;
+    if file_name.contains(':') || super::supervisor_io::is_windows_reserved_name(file_name) {
+        return Err(StorageError::SecurityViolation("invalid executable filename".into()));
+    }
     if !allowed_names
         .iter()
         .any(|allowed| file_name.eq_ignore_ascii_case(allowed))

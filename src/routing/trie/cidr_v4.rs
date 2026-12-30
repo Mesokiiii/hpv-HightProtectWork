@@ -11,22 +11,16 @@ pub struct CidrTrieV4<V> {
 }
 
 impl<V> Default for CidrTrieV4<V> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl<V> CidrTrieV4<V> {
-    pub fn new() -> Self {
-        Self::with_capacity(1, 0)
-    }
-
+    pub fn new() -> Self { Self::with_capacity(1, 0) }
     pub fn with_capacity(node_cap: usize, val_cap: usize) -> Self {
         let mut nodes = Vec::with_capacity(node_cap.max(1));
         nodes.push(NodeV4::new(0, 0, NONE));
         Self { nodes, values: Vec::with_capacity(val_cap), len: 0 }
     }
-
     #[inline] pub fn len(&self) -> usize { self.len }
     #[inline] pub fn is_empty(&self) -> bool { self.len == 0 }
     #[inline] pub fn node_count(&self) -> usize { self.nodes.len() }
@@ -40,12 +34,14 @@ impl<V> CidrTrieV4<V> {
 
     /// Inserts `(ip, prefix_len)` where `ip = u32::from_be_bytes(octets)`.
     pub fn insert(&mut self, ip: u32, prefix_len: u8, v: V) {
+        self.insert_with(ip, prefix_len, v, |slot, nv| *slot = nv);
+    }
+
+    /// Inserts `(ip, prefix_len)`, merging duplicate prefixes via `on_dup`.
+    pub(crate) fn insert_with<F: FnOnce(&mut V, V)>(&mut self, ip: u32, prefix_len: u8, v: V, on_dup: F) {
         let plen = prefix_len.min(32);
         let net = ip & mask_v4(plen);
-        if plen == 0 {
-            self.set_node_val(0, v);
-            return;
-        }
+        if plen == 0 { self.set_node_val(0, v, on_dup); return; }
         let mut cur = 0usize;
         loop {
             let cur_len = self.nodes[cur].prefix_len;
@@ -61,10 +57,7 @@ impl<V> CidrTrieV4<V> {
             let (c_prefix, c_len) = (self.nodes[c].prefix, self.nodes[c].prefix_len);
             let common = common_prefix_v4(net, c_prefix, plen.min(c_len));
             if common == c_len {
-                if plen == c_len {
-                    self.set_node_val(c, v);
-                    return;
-                }
+                if plen == c_len { self.set_node_val(c, v, on_dup); return; }
                 cur = c;
                 continue;
             }
@@ -97,21 +90,13 @@ impl<V> CidrTrieV4<V> {
         let mut best = self.nodes[0].val_idx;
         loop {
             let node = &self.nodes[cur];
-            if node.prefix_len >= 32 {
-                break;
-            }
+            if node.prefix_len >= 32 { break; }
             let child_idx = node.children[bit_at_v4(ip, node.prefix_len)];
-            if child_idx == NONE {
-                break;
-            }
+            if child_idx == NONE { break; }
             let child = &self.nodes[child_idx as usize];
-            if (ip ^ child.prefix) & mask_v4(child.prefix_len) != 0 {
-                break;
-            }
+            if (ip ^ child.prefix) & mask_v4(child.prefix_len) != 0 { break; }
             cur = child_idx as usize;
-            if child.val_idx != NONE {
-                best = child.val_idx;
-            }
+            if child.val_idx != NONE { best = child.val_idx; }
         }
         if best == NONE { None } else { Some(&self.values[best as usize]) }
     }
@@ -121,18 +106,19 @@ impl<V> CidrTrieV4<V> {
         self.longest_prefix_match(u32::from_be_bytes(ip))
     }
 
-    fn set_node_val(&mut self, node_idx: usize, v: V) {
+    fn set_node_val<F: FnOnce(&mut V, V)>(&mut self, node_idx: usize, v: V, on_dup: F) {
         let slot = self.nodes[node_idx].val_idx;
         if slot == NONE {
             let new_idx = self.push_val(v);
             self.nodes[node_idx].val_idx = new_idx;
         } else {
-            self.values[slot as usize] = v;
+            on_dup(&mut self.values[slot as usize], v);
         }
     }
 
     #[inline]
     fn push_val(&mut self, v: V) -> u32 {
+        assert!(self.values.len() < u32::MAX as usize, "cidr_v4 values full");
         let idx = self.values.len() as u32;
         self.values.push(v);
         self.len += 1;
@@ -141,6 +127,7 @@ impl<V> CidrTrieV4<V> {
 
     #[inline]
     fn alloc_node(&mut self, prefix: u32, prefix_len: u8, val_idx: u32) -> u32 {
+        assert!(self.nodes.len() < u32::MAX as usize, "cidr_v4 nodes full");
         let idx = self.nodes.len() as u32;
         self.nodes.push(NodeV4::new(prefix, prefix_len, val_idx));
         idx

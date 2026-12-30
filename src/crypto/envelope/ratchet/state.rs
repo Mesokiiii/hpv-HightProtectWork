@@ -5,7 +5,7 @@ use crate::crypto::envelope::combiner::session_keys::{
     derive_chain_pair, derive_session_pair, direction_key_context, DirectionalKeys, Role,
 };
 use crate::crypto::envelope::ratchet::epoch::EpochTracker;
-use crate::crypto::envelope::ratchet::rekey::peek_direction_ratchet;
+use crate::crypto::envelope::ratchet::rekey::{peek_direction_ratchet, PendingRxArx};
 use crate::crypto::envelope::ratchet::window::ReplayWindow;
 use crate::lowlevel::memory::{SecretBuf, Zeroize};
 
@@ -16,6 +16,7 @@ pub struct RatchetChannel {
     pub(super) rx: DirectionalKeys,
     pub(super) tx_chain: SecretBuf<32>,
     pub(super) rx_chain: SecretBuf<32>,
+    pub(super) next_rx_arx: Option<PendingRxArx>,
     pub(super) role: Role,
     pub(super) tx_tracker: EpochTracker,
     pub(super) rx_window: ReplayWindow,
@@ -31,6 +32,7 @@ impl RatchetChannel {
             rx,
             tx_chain,
             rx_chain,
+            next_rx_arx: None,
             role,
             tx_tracker: EpochTracker::new(0, now_secs),
             rx_window: ReplayWindow::new(),
@@ -94,7 +96,14 @@ impl RatchetChannel {
 
     /// Advances BOTH TX and RX ratchets symmetrically (lock-step PCS or symmetric rekey),
     /// immediately zeroizing all superseded keys and resetting the RX anti-replay window.
+    ///
+    /// # Panics
+    /// Panics if `tx_epoch() != rx_epoch()` to prevent silent TX/RX epoch desynchronization.
     pub fn rekey(&mut self, fresh_kem_ss: Option<&[u8; 32]>, now_secs: u64) -> u64 {
+        assert_eq!(
+            self.tx.epoch, self.rx.epoch,
+            "RatchetChannel::rekey requires synchronized tx and rx epochs"
+        );
         let tx_ep = self.rekey_tx(fresh_kem_ss, now_secs);
         let rx_ep = self.rx.epoch.wrapping_add(1);
         let rx_ctx = direction_key_context(self.role, false);
@@ -102,6 +111,7 @@ impl RatchetChannel {
             peek_direction_ratchet(&self.rx_chain, fresh_kem_ss, rx_ctx, rx_ep);
         self.rx.zeroize();
         self.rx_chain.zeroize();
+        self.next_rx_arx = None;
         self.rx = next_rx_keys;
         self.rx_chain = next_rx_chain;
         self.rx_window.reset();
@@ -115,5 +125,6 @@ impl Drop for RatchetChannel {
         self.rx.zeroize();
         self.tx_chain.zeroize();
         self.rx_chain.zeroize();
+        self.next_rx_arx = None;
     }
 }

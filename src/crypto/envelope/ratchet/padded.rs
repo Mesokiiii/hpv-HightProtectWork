@@ -55,7 +55,7 @@ impl RatchetChannel {
         }
 
         if out.len() >= pt_len {
-            let (hdr, padded_len) = self.open(frame, &mut out[..pt_len])?;
+            let (hdr, padded_len, commit) = self.open_uncommitted(frame, &mut out[..pt_len])?;
             if !hdr.has_flag(FLAG_PADDED) {
                 fast_zeroize(&mut out[..padded_len]);
                 return Err(EnvelopeError::InvalidPadding);
@@ -63,6 +63,7 @@ impl RatchetChannel {
             return match unpad_in_place(&mut out[..padded_len]) {
                 Ok(n) => {
                     fast_zeroize(&mut out[n..padded_len]);
+                    self.commit_rx(commit);
                     Ok((hdr, n))
                 }
                 Err(e) => {
@@ -89,13 +90,19 @@ impl RatchetChannel {
     ) -> Result<(WireHeader, usize), EnvelopeError> {
         let mut buf = [0u8; N];
         let bucket = &mut buf[..pt_len];
-        let (hdr, padded_len) = self.open(frame, bucket)?;
+        let (hdr, padded_len, commit) = self.open_uncommitted(frame, bucket)?;
         if !hdr.has_flag(FLAG_PADDED) {
             fast_zeroize(&mut bucket[..padded_len]);
             return Err(EnvelopeError::InvalidPadding);
         }
         let res = unpad_payload(&bucket[..padded_len], out);
         fast_zeroize(&mut bucket[..padded_len]);
-        res.map(|n| (hdr, n))
+        match res {
+            Ok(n) => {
+                self.commit_rx(commit);
+                Ok((hdr, n))
+            }
+            Err(e) => Err(e),
+        }
     }
 }

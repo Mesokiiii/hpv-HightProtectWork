@@ -2,15 +2,15 @@
 
 use crate::protocol::error::ProtocolError;
 use crate::protocol::uri::{
-    ascii_eq_ignore_case, parse_host_port, percent_decode, query_iter, split_raw_uri, ProxyKind,
-    ServerProfile,
+    ascii_eq_ignore_case, parse_host_port, percent_decode_strict, query_iter, split_raw_uri,
+    ProxyKind, ServerProfile,
 };
 
 /// Parses a `vless://` URI into a [`ServerProfile`].
 pub fn parse_vless(uri: &str) -> Result<ServerProfile, ProtocolError> {
     let parts = split_raw_uri(uri.trim_start_matches('\u{FEFF}'))?;
     let raw_uuid = parts.userinfo.ok_or(ProtocolError::MissingCredential)?;
-    let uuid = percent_decode(raw_uuid);
+    let uuid = percent_decode_strict(raw_uuid)?;
     if uuid.is_empty() {
         return Err(ProtocolError::MissingCredential);
     }
@@ -21,48 +21,44 @@ pub fn parse_vless(uri: &str) -> Result<ServerProfile, ProtocolError> {
     profile.security = "none".to_owned();
 
     if !parts.fragment.is_empty() {
-        let decoded = percent_decode(parts.fragment);
+        let decoded = percent_decode_strict(parts.fragment)?;
         if !decoded.is_empty() {
             profile.name = decoded;
         }
     }
 
     for (raw_k, raw_v) in query_iter(parts.query) {
-        let val = percent_decode(raw_v);
-        if ascii_eq_ignore_case(raw_k, "security") {
+        let key = percent_decode_strict(raw_k)?;
+        let val = percent_decode_strict(raw_v)?;
+        if ascii_eq_ignore_case(&key, "security") {
             if !val.is_empty() {
                 profile.security = val.to_ascii_lowercase();
             }
-        } else if ascii_eq_ignore_case(raw_k, "sni") {
+        } else if ascii_eq_ignore_case(&key, "sni") {
             profile.sni = val;
-        } else if ascii_eq_ignore_case(raw_k, "pbk") {
+        } else if ascii_eq_ignore_case(&key, "pbk") {
             profile.pbk = val;
-        } else if ascii_eq_ignore_case(raw_k, "sid") {
+        } else if ascii_eq_ignore_case(&key, "sid") {
             profile.sid = val;
-        } else if ascii_eq_ignore_case(raw_k, "fp") {
+        } else if ascii_eq_ignore_case(&key, "fp") {
             profile.fp = val;
-        } else if ascii_eq_ignore_case(raw_k, "type") {
+        } else if ascii_eq_ignore_case(&key, "type") {
             if !val.is_empty() {
                 profile.network = val.to_ascii_lowercase();
             }
-        } else if ascii_eq_ignore_case(raw_k, "path") {
+        } else if ascii_eq_ignore_case(&key, "path") {
             profile.path = val;
-        } else if ascii_eq_ignore_case(raw_k, "alpn") {
+        } else if ascii_eq_ignore_case(&key, "alpn") {
             profile.alpn = val;
-        } else if ascii_eq_ignore_case(raw_k, "serviceName") {
+        } else if ascii_eq_ignore_case(&key, "serviceName") {
             if profile.path.is_empty() && !val.is_empty() {
                 profile.path = val.clone();
             }
             set_canonical_extra(&mut profile, "serviceName", val);
-        } else if let Some(canon) = canonical_extra_key(raw_k) {
+        } else if let Some(canon) = canonical_extra_key(&key) {
             set_canonical_extra(&mut profile, canon, val);
-        } else {
-            let decoded_k = percent_decode(raw_k);
-            if let Some(canon) = canonical_extra_key(&decoded_k) {
-                set_canonical_extra(&mut profile, canon, val);
-            } else if !decoded_k.is_empty() {
-                profile.push_extra(decoded_k, val);
-            }
+        } else if !key.is_empty() {
+            profile.push_extra(key, val);
         }
     }
 

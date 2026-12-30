@@ -1,13 +1,13 @@
 //! Partner CLI operations: `keygen`, `encrypt-link`, `verify`, and bundle delegation.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::app::partner_boot::parse_and_verify_bootstrap;
 use crate::crypto::hash::blake3::blake3_hash;
 use crate::crypto::signatures::ed25519::Ed25519Secret;
+use crate::lowlevel::ct::ct_eq_32;
 use crate::lowlevel::memory::Zeroize;
 use crate::os::win32::entropy::random_array;
 use crate::protocol::partner::{
@@ -15,10 +15,14 @@ use crate::protocol::partner::{
 };
 use crate::protocol::sub::headers_meta::sanitize_provider_id;
 use crate::protocol::sub::ssrf_guard::validate_public_https_url;
-use crate::protocol::uri::encode_base64_url_nopad;
+use crate::protocol::uri::{decode_base64_flexible, encode_base64_url_nopad};
 
+use super::hex_util::{parse_hex_exact, read_regular_bounded, strip_ansi_ctrl, write_file_atomic};
 use super::partner_cmd::PartnerCmd;
 use super::partner_pack::{self, json_esc, to_hex};
+
+const UNPINNED_MSG: &str = "UNPINNED / self-signed (NOT verified against trusted provider)";
+const MAX_KEY_FILE_BYTES: usize = 4096;
 
 /// Executes a parsed [`PartnerCmd`] and returns formatted text or JSON output.
 pub fn run_partner_cmd(cmd: PartnerCmd) -> Result<String, String> {
@@ -26,7 +30,7 @@ pub fn run_partner_cmd(cmd: PartnerCmd) -> Result<String, String> {
         PartnerCmd::Keygen { provider_id, out_dir, json } => run_keygen(&provider_id, &out_dir, json),
         PartnerCmd::EncryptLink { key_path, url, mirrors, policy, expire_secs, title, provider_id, invite, inline_pk, json } =>
             run_encrypt_link(&key_path, url, mirrors, &policy, expire_secs, title, provider_id, invite, inline_pk, json),
-        PartnerCmd::Verify { input, json } => run_verify(&input, json),
+        PartnerCmd::Verify { input, expected_pk, json } => run_verify(&input, expected_pk.as_deref(), json),
         PartnerCmd::PackTheme { key_path, theme_id, src_dir, out_path, json } => partner_pack::run_pack_theme(&key_path, &theme_id, &src_dir, &out_path, json),
         PartnerCmd::PackRouting { key_path, in_path, out_path, json } => partner_pack::run_pack_routing(&key_path, &in_path, &out_path, json),
         PartnerCmd::BuildBundle { bootstrap_path, release_dir, out_zip, json } => partner_pack::run_build_bundle(&bootstrap_path, &release_dir, &out_zip, json),
@@ -45,12 +49,12 @@ fn run_keygen(provider_id: &str, out_dir: &Path, json: bool) -> Result<String, S
     let mut key_buf = [0u8; 65];
     for (i, &b) in seed.iter().enumerate() { key_buf[i * 2] = HEX[(b >> 4) as usize]; key_buf[i * 2 + 1] = HEX[(b & 0x0F) as usize]; }
     key_buf[64] = b'\n'; seed.zeroize();
-    let wres = write_secret_file(&key_path, &key_buf); key_buf.zeroize(); wres?;
+    let wres = write_file_atomic(&key_path, &key_buf, true); key_buf.zeroize(); wres?;
     let pub_json = format!(
         "{{\n  \"provider_id\": \"{}\",\n  \"ed25519_pk_b64url\": \"{pk_b64}\",\n  \"ed25519_pk_hex\": \"{}\",\n  \"X-HPW-Provider-PubKey\": \"ed25519:{pk_b64}\"\n}}\n",
         json_esc(&pid), to_hex(pk.as_bytes())
     );
-    fs::write(&pub_path, &pub_json).map_err(|e| format!("write {}: {e}", pub_path.display()))?;
+    write_file_atomic(&pub_path, pub_json.as_bytes(), false)?;
     Ok(if json {
         format!("{{\"provider_id\":\"{}\",\"key_path\":\"{}\",\"pub_path\":\"{}\",\"ed25519_pk_b64url\":\"{pk_b64}\",\"header\":\"{}\"}}\n",
             json_esc(&pid), json_esc(&key_path.display().to_string()), json_esc(&pub_path.display().to_string()), json_esc(&header))
@@ -85,62 +89,60 @@ fn run_encrypt_link(
     })
 }
 
-fn run_verify(input: &str, json: bool) -> Result<String, String> {
+fn parse_expected_pk(raw: &str) -> Result<[u8; 32], String> {
+    let t = raw.trim();
+    let body = if t.len() > 8 && t.as_bytes()[..8].eq_ignore_ascii_case(b"ed25519:") { t[8..].trim() } else { t };
+    if body.len() == 64 || body.starts_with("0x") || body.starts_with("0X") {
+        return parse_hex_exact::<32>(body, "expected-pk");
+    }
+    decode_base64_flexible(body)
+        .map_err(|_| "invalid --expected-pk (expected 64-char hex or base64url 32-byte key)".to_owned())?
+        .try_into()
+        .map_err(|_| "expected-pk must decode to exactly 32 bytes".to_owned())
+}
+
+fn run_verify(input: &str, expected_pk_raw: Option<&str>, json: bool) -> Result<String, String> {
+    let expected_pk = expected_pk_raw.map(parse_expected_pk).transpose()?;
+    let (sig_json, sig_label) = if expected_pk.is_some() { ("pinned_valid", "PINNED valid") } else { ("unpinned", UNPINNED_MSG) };
     let trimmed = input.trim();
     if trimmed.starts_with(CRYPT1_PREFIX) {
-        let p = open_crypt1(trimmed, unix_now(), None)?;
+        let p = open_crypt1(trimmed, unix_now(), expected_pk.as_ref())?;
         let fp = to_hex(&blake3_hash(&p.provider_pk)[..8]);
-        let flags = p.policy.to_names().join(",");
+        let flags = strip_ansi_ctrl(&p.policy.to_names().join(","));
+        let purl = strip_ansi_ctrl(&p.primary_url);
         return Ok(if json {
-            format!("{{\"kind\":\"crypt1\",\"signature\":\"valid\",\"primary_url\":\"{}\",\"mirrors\":{},\"policy\":\"{}\",\"expires_at\":{},\"provider_pk_fp\":\"{fp}\"}}\n",
-                json_esc(&p.primary_url), p.mirrors.len(), json_esc(&flags), p.expires_at)
+            format!("{{\"kind\":\"crypt1\",\"signature\":\"{sig_json}\",\"pinned\":{},\"primary_url\":\"{}\",\"mirrors\":{},\"policy\":\"{}\",\"expires_at\":{},\"provider_pk_fp\":\"{fp}\"}}\n",
+                expected_pk.is_some(), json_esc(&purl), p.mirrors.len(), json_esc(&flags), p.expires_at)
         } else {
-            format!("Crypt1 OK (Ed25519 + ChaCha20-Poly1305 valid):\n  primary_url : {}\n  mirrors     : {}\n  policy      : {flags}\n  expires_at  : {}\n  provider_fp : blake3:{fp}\n",
-                p.primary_url, p.mirrors.len(), p.expires_at)
+            format!("Crypt1 ({sig_label}):\n  primary_url : {purl}\n  mirrors     : {}\n  policy      : {flags}\n  expires_at  : {}\n  provider_fp : blake3:{fp}\n",
+                p.mirrors.len(), p.expires_at)
         });
     }
     let b = parse_and_verify_bootstrap(&read_regular_bounded(Path::new(trimmed), 8192)?)?;
+    if let Some(ref pin) = expected_pk {
+        if !ct_eq_32(&b.provider_pk, pin) { return Err("bootstrap provider_pk does not match --expected-pk".into()); }
+    }
     let fp = to_hex(&blake3_hash(&b.provider_pk)[..8]);
+    let (brand, pid) = (strip_ansi_ctrl(&b.brand_name), strip_ansi_ctrl(&b.provider_id));
     Ok(if json {
-        format!("{{\"kind\":\"bootstrap\",\"signature\":\"valid\",\"provider_id\":\"{}\",\"brand_name\":\"{}\",\"issued_at\":{},\"provider_pk_fp\":\"{fp}\"}}\n",
-            json_esc(&b.provider_id), json_esc(&b.brand_name), b.issued_at)
+        format!("{{\"kind\":\"bootstrap\",\"signature\":\"{sig_json}\",\"pinned\":{},\"provider_id\":\"{}\",\"brand_name\":\"{}\",\"issued_at\":{},\"provider_pk_fp\":\"{fp}\"}}\n",
+            expected_pk.is_some(), json_esc(&pid), json_esc(&brand), b.issued_at)
     } else {
-        format!("Bootstrap OK (Ed25519 partner_sig valid):\n  brand_name  : {}\n  provider_id : {}\n  issued_at   : {}\n  provider_fp : blake3:{fp}\n",
-            b.brand_name, b.provider_id, b.issued_at)
+        format!("Bootstrap ({sig_label}):\n  brand_name  : {brand}\n  provider_id : {pid}\n  issued_at   : {}\n  provider_fp : blake3:{fp}\n",
+            b.issued_at)
     })
 }
 
-pub(super) fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() { return Err(format!("symlink or non-regular file rejected: {}", path.display())); }
-    let mut buf = Vec::new();
-    fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?
-        .take((max_bytes as u64).saturating_add(1)).read_to_end(&mut buf).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if buf.len() > max_bytes { return Err(format!("file exceeds {max_bytes} bytes: {}", path.display())); }
-    Ok(buf)
-}
-
 pub(super) fn load_ed25519_key(path: &Path) -> Result<Ed25519Secret, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("read key {}: {e}", path.display()))?;
-    let parsed = (|| -> Result<[u8; 32], String> {
-        let t = raw.trim();
-        let s = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-        if s.len() != 64 { return Err("Ed25519 seed key must be 64 hex chars (32 bytes)".into()); }
-        let mut seed = [0u8; 32];
-        for i in 0..32 { seed[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| "invalid hex in key")?; }
-        Ok(seed)
-    })();
-    raw.into_bytes().zeroize();
-    let mut seed = parsed?; let sk = Ed25519Secret::from_seed(&seed); seed.zeroize();
+    let mut raw = read_regular_bounded(path, MAX_KEY_FILE_BYTES)?;
+    let parsed = core::str::from_utf8(&raw)
+        .map_err(|_| "Ed25519 key file is not valid UTF-8".to_owned())
+        .and_then(|s| parse_hex_exact::<32>(s, "Ed25519 seed key"));
+    raw.zeroize();
+    let mut seed = parsed?;
+    let sk = Ed25519Secret::from_seed(&seed);
+    seed.zeroize();
     Ok(sk)
-}
-
-fn write_secret_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let mut opts = OpenOptions::new(); opts.write(true).create(true).truncate(true);
-    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
-    let mut f = opts.open(path).map_err(|e| format!("create {}: {e}", path.display()))?;
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| format!("chmod {}: {e}", path.display()))?; }
-    f.write_all(data).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 #[inline] fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }

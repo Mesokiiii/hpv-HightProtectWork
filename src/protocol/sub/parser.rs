@@ -4,6 +4,9 @@ use crate::protocol::schemes::parse_proxy_uri;
 use crate::protocol::sub::json_sub::try_parse_json_subscription;
 use crate::protocol::uri::{decode_base64_bytes, zeroize_bytes, ServerProfile};
 
+/// Maximum number of proxy profiles returned from a URI subscription body.
+pub const MAX_URI_PROFILES: usize = 1024;
+
 /// Parses a subscription response body (Base64-encoded OR plain newline-separated URIs),
 /// skipping blank lines, comments (`#`, `//`), and malformed entries gracefully.
 pub fn parse_subscription_body(raw: &[u8]) -> Vec<ServerProfile> {
@@ -69,6 +72,10 @@ fn parse_uri_lines(text: &str) -> (Vec<ServerProfile>, usize) {
     for raw_line in text.split(['\n', '\r']) {
         let line = raw_line.trim().trim_start_matches('\u{FEFF}').trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        if profiles.len() >= MAX_URI_PROFILES {
+            skipped += 1;
             continue;
         }
         match parse_proxy_uri(line) {

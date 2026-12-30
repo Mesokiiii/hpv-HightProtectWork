@@ -21,20 +21,22 @@ impl Blake3Hasher {
         let base = self.chunk_state.chunk_counter;
         let mut cvs = unsafe { compress_x8_avx2(chunks, &self.key_words, base, self.flags) };
         if (base & 7) == 0 && !exact {
-            let sub = unsafe { merge_8_cvs_avx2(&cvs, &self.key_words, self.flags) };
+            let mut sub = unsafe { merge_8_cvs_avx2(&cvs, &self.key_words, self.flags) };
             self.add_chunk_cv(sub, (base + 8) >> 3);
+            sub.zeroize();
             self.chunk_state = ChunkState::new(self.key_words, base + 8, self.flags);
         } else if (base & 7) == 0 && exact {
-            let [p01, p23] = unsafe {
+            let [mut p01, mut p23] = unsafe {
                 compress_x2_parents_avx2(&cvs[0], &cvs[1], &cvs[2], &cvs[3], &self.key_words, self.flags)
             };
-            let [p03, p45] = unsafe {
+            let [mut p03, mut p45] = unsafe {
                 compress_x2_parents_avx2(&p01, &p23, &cvs[4], &cvs[5], &self.key_words, self.flags)
             };
             self.push_cv(p03);
             self.push_cv(p45);
             self.push_cv(cvs[6]);
             self.chunk_state = ChunkState::from_precomputed(cvs[7], base + 7, self.flags);
+            p01.zeroize(); p23.zeroize(); p03.zeroize(); p45.zeroize();
         } else {
             for k in 0..7 { self.add_chunk_cv(cvs[k], base + (k as u64) + 1); }
             if exact {
@@ -98,12 +100,13 @@ impl Blake3Hasher {
             let chunk1 = &input[CHUNK_LEN..];
             let full_b1 = (chunk1.len() - 1) >> 6;
             let base = self.chunk_state.chunk_counter;
-            let (cv0, cv1_part) = unsafe {
+            let (mut cv0, mut cv1_part) = unsafe {
                 compress_x2_partial_avx2(chunk0, chunk1, full_b1, &self.key_words, base, self.flags)
             };
             self.add_chunk_cv(cv0, base + 1);
             let tail = &chunk1[full_b1 * BLOCK_LEN..];
             self.chunk_state = ChunkState::from_partial(cv1_part, base + 1, full_b1 as u8, tail, self.flags);
+            cv0.zeroize(); cv1_part.zeroize();
             *input = &[];
             return true;
         }

@@ -1,36 +1,48 @@
-//! Pure-Rust PE64 (x86_64) and Linux static ELF64 (x86_64, no `PT_INTERP`) header verifier.
+//! Pure-Rust PE64 (x86_64) and Linux static ELF64 (x86_64) header verifier.
 
 use crate::updater::error::UpdateError;
 use crate::updater::self_upd::authenticode::inspect_pe_authenticode;
 
 const PE_MACHINE_AMD64: u16 = 0x8664;
+const PE_IMAGE_FILE_DLL: u16 = 0x2000;
 const ELF_CLASS_64: u8 = 2;
 const ELF_DATA_LSB: u8 = 1;
+const ELF_TYPE_EXEC: u16 = 2;
+const ELF_TYPE_DYN: u16 = 3;
 const ELF_MACHINE_X86_64: u16 = 0x003E;
+const ELF_PT_DYNAMIC: u32 = 2;
 const ELF_PT_INTERP: u32 = 3;
 const ELF64_PHDR_MIN_SIZE: usize = 56;
 const ELF_MAX_PHDRS: usize = 256;
 
-/// Validates binary headers as either Windows x64 `PE64` or Linux static x86_64 `ELF64`.
+/// Validates binary headers and enforces that PE64 vs static ELF64 matches the target OS.
 ///
-/// Immediately rejects HTML error pages, truncated downloads, wrong CPU architectures,
-/// and dynamically linked Linux ELFs (`PT_INTERP` present).
+/// Rejects DLLs (`IMAGE_FILE_DLL`), `ET_NONE`/`ET_REL`/`ET_CORE`, `phnum == 0`,
+/// `PT_DYNAMIC`, `PT_INTERP`, HTML error pages, and wrong CPU architectures.
 pub fn verify_binary_format(bytes: &[u8]) -> Result<&'static str, UpdateError> {
     if bytes.len() < 64 {
         return Err(UpdateError::AuthenticodeFailed("binary too short for PE64/ELF64 header"));
     }
-    if &bytes[0..2] == b"MZ" {
-        return verify_pe64_x64(bytes);
+    #[cfg(windows)]
+    {
+        if &bytes[0..2] == b"MZ" {
+            return verify_pe64_x64(bytes);
+        }
+        Err(UpdateError::AuthenticodeFailed("target OS Windows requires PE64 executable"))
     }
-    if &bytes[0..4] == b"\x7fELF" {
-        return verify_static_elf64_x64(bytes);
+    #[cfg(not(windows))]
+    {
+        if &bytes[0..4] == b"\x7fELF" {
+            return verify_static_elf64_x64(bytes);
+        }
+        Err(UpdateError::AuthenticodeFailed("target OS Unix requires static ELF64 executable"))
     }
-    Err(UpdateError::AuthenticodeFailed(
-        "unrecognized binary format (expected PE64 or static ELF64)",
-    ))
 }
 
-fn verify_pe64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
+pub(crate) fn verify_pe64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
+    if bytes.len() < 64 || &bytes[0..2] != b"MZ" {
+        return Err(UpdateError::AuthenticodeFailed("missing MZ header"));
+    }
     let lfanew = read_u32_le(bytes, 60) as usize;
     let Some(min_end) = lfanew.checked_add(26) else {
         return Err(UpdateError::AuthenticodeFailed("PE header offset overflow"));
@@ -41,6 +53,10 @@ fn verify_pe64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
     if read_u16_le(bytes, lfanew + 4) != PE_MACHINE_AMD64 {
         return Err(UpdateError::AuthenticodeFailed("PE machine is not x86_64 (0x8664)"));
     }
+    let characteristics = read_u16_le(bytes, lfanew + 22);
+    if (characteristics & PE_IMAGE_FILE_DLL) != 0 {
+        return Err(UpdateError::AuthenticodeFailed("PE DLL rejected; executable required"));
+    }
     let pe = inspect_pe_authenticode(bytes);
     if !pe.is_pe || !pe.is_pe64 {
         return Err(UpdateError::AuthenticodeFailed("PE optional header is not PE32+ (PE64)"));
@@ -48,9 +64,16 @@ fn verify_pe64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
     Ok("PE64")
 }
 
-fn verify_static_elf64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
+pub(crate) fn verify_static_elf64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
+    if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
+        return Err(UpdateError::AuthenticodeFailed("missing ELF header"));
+    }
     if bytes[4] != ELF_CLASS_64 || bytes[5] != ELF_DATA_LSB {
         return Err(UpdateError::AuthenticodeFailed("ELF is not little-endian ELF64"));
+    }
+    let e_type = read_u16_le(bytes, 16);
+    if e_type != ELF_TYPE_EXEC && e_type != ELF_TYPE_DYN {
+        return Err(UpdateError::AuthenticodeFailed("ELF e_type must be ET_EXEC or ET_DYN"));
     }
     if read_u16_le(bytes, 18) != ELF_MACHINE_X86_64 {
         return Err(UpdateError::AuthenticodeFailed("ELF machine is not x86_64 (0x3E)"));
@@ -59,22 +82,22 @@ fn verify_static_elf64_x64(bytes: &[u8]) -> Result<&'static str, UpdateError> {
         .map_err(|_| UpdateError::AuthenticodeFailed("ELF64 program header offset overflow"))?;
     let phentsize = read_u16_le(bytes, 54) as usize;
     let phnum = read_u16_le(bytes, 56) as usize;
-    if phnum > 0 {
-        if phentsize < ELF64_PHDR_MIN_SIZE || phnum > ELF_MAX_PHDRS {
-            return Err(UpdateError::AuthenticodeFailed("invalid ELF64 program header table"));
-        }
-        let table_end = phoff
-            .checked_add(phnum.saturating_mul(phentsize))
-            .ok_or(UpdateError::AuthenticodeFailed("ELF64 program header overflow"))?;
-        if table_end > bytes.len() {
-            return Err(UpdateError::AuthenticodeFailed("truncated ELF64 program header table"));
-        }
-        for i in 0..phnum {
-            if read_u32_le(bytes, phoff + i * phentsize) == ELF_PT_INTERP {
-                return Err(UpdateError::AuthenticodeFailed(
-                    "dynamic ELF with PT_INTERP rejected; static ELF64 required",
-                ));
-            }
+    if phnum == 0 || phentsize < ELF64_PHDR_MIN_SIZE || phnum > ELF_MAX_PHDRS {
+        return Err(UpdateError::AuthenticodeFailed("invalid or empty ELF64 program header table"));
+    }
+    let table_end = phnum
+        .checked_mul(phentsize)
+        .and_then(|sz| phoff.checked_add(sz))
+        .ok_or(UpdateError::AuthenticodeFailed("ELF64 program header overflow"))?;
+    if table_end > bytes.len() {
+        return Err(UpdateError::AuthenticodeFailed("truncated ELF64 program header table"));
+    }
+    for i in 0..phnum {
+        let p_type = read_u32_le(bytes, phoff + i * phentsize);
+        if p_type == ELF_PT_INTERP || p_type == ELF_PT_DYNAMIC {
+            return Err(UpdateError::AuthenticodeFailed(
+                "dynamic ELF with PT_INTERP/PT_DYNAMIC rejected; static ELF64 required",
+            ));
         }
     }
     Ok("ELF64")

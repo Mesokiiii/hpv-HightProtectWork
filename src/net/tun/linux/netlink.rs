@@ -42,7 +42,8 @@ impl NetlinkBuilder {
 
     /// Append a 4-byte-aligned `NlAttr` TLV (`nla_len` excludes trailing alignment padding).
     pub fn put_attr(&mut self, attr_type: u16, payload: &[u8]) -> &mut Self {
-        let nla_len = (4 + payload.len()) as u16;
+        let len = 4usize.checked_add(payload.len()).expect("netlink attr length overflow");
+        let nla_len = u16::try_from(len).expect("netlink attr exceeds u16::MAX");
         self.buf.extend_from_slice(&nla_len.to_ne_bytes());
         self.buf.extend_from_slice(&attr_type.to_ne_bytes());
         self.buf.extend_from_slice(payload);
@@ -59,7 +60,7 @@ impl NetlinkBuilder {
     /// Finalize 4-byte alignment, patch `nlmsg_len`, and return the serialized wire bytes.
     pub fn finish(mut self) -> Vec<u8> {
         self.pad4();
-        let total = self.buf.len() as u32;
+        let total = u32::try_from(self.buf.len()).expect("netlink message exceeds u32::MAX");
         self.buf[0..4].copy_from_slice(&total.to_ne_bytes());
         self.buf
     }
@@ -76,7 +77,8 @@ pub fn build_link_up_mtu(seq: u32, ifindex: u32, mtu: u32) -> Vec<u8> {
     let mut b = NetlinkBuilder::new(RTM_NEWLINK, REQ_ACK, seq, 0);
     let mut info = [0u8; 16];
     info[0] = AF_UNSPEC;
-    info[4..8].copy_from_slice(&(ifindex as i32).to_ne_bytes());
+    let ifi_idx = i32::try_from(ifindex).expect("ifindex exceeds i32::MAX");
+    info[4..8].copy_from_slice(&ifi_idx.to_ne_bytes());
     info[8..12].copy_from_slice(&IFF_UP.to_ne_bytes());
     info[12..16].copy_from_slice(&IFF_UP.to_ne_bytes());
     b.put_bytes(&info).put_attr_u32(IFLA_MTU, mtu);
@@ -122,7 +124,8 @@ pub fn build_route_v4(
 pub fn parse_nlmsg_ack(resp: &[u8], expected_seq: u32) -> Result<(), i32> {
     let mut off = 0usize;
     while resp.len().saturating_sub(off) >= 16 {
-        let len = u32::from_ne_bytes(resp[off..off + 4].try_into().unwrap()) as usize;
+        let len = usize::try_from(u32::from_ne_bytes(resp[off..off + 4].try_into().unwrap()))
+            .map_err(|_| EINVAL)?;
         let ty = u16::from_ne_bytes(resp[off + 4..off + 6].try_into().unwrap());
         let seq = u32::from_ne_bytes(resp[off + 8..off + 12].try_into().unwrap());
         if len < 16 || off.saturating_add(len) > resp.len() {

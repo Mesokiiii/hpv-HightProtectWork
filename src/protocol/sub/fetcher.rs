@@ -20,6 +20,7 @@ pub struct SubscriptionRequestOptions {
     pub ver_os: Option<String>,
     pub device_model: Option<String>,
     pub extra_headers: Vec<(String, String)>,
+    pub allow_insecure_http: bool,
 }
 
 impl SubscriptionRequestOptions {
@@ -38,6 +39,7 @@ impl Default for SubscriptionRequestOptions {
             ver_os: None,
             device_model: None,
             extra_headers: Vec::new(),
+            allow_insecure_http: false,
         }
     }
 }
@@ -53,7 +55,7 @@ pub fn build_http11_get_request(
     if url.path_and_query.is_empty() || url.path_and_query.bytes().any(|b| b <= 0x20 || b >= 0x7F) {
         return Err(ProtocolError::InvalidHttp("forbidden whitespace or control byte in path"));
     }
-    check_no_crlf(&opts.user_agent)?;
+    check_header_value(&opts.user_agent)?;
 
     let host_hdr = url.host_header();
     let mut req = Vec::with_capacity(256);
@@ -70,7 +72,7 @@ pub fn build_http11_get_request(
         ("X-Device-Model", &opts.device_model),
     ] {
         if let Some(v) = val.as_deref().filter(|s| !s.is_empty()) {
-            check_no_crlf(v)?;
+            check_header_value(v)?;
             let _ = write!(req, "{hdr}: {v}\r\n");
         }
     }
@@ -78,7 +80,7 @@ pub fn build_http11_get_request(
         if k.is_empty() || !k.bytes().all(|b| b > 0x20 && b < 0x7F && b != b':') {
             return Err(ProtocolError::InvalidHttp("invalid HTTP header name"));
         }
-        check_no_crlf(v)?;
+        check_header_value(v)?;
         let _ = write!(req, "{k}: {v}\r\n");
     }
     req.extend_from_slice(b"\r\n");
@@ -118,8 +120,8 @@ pub fn fetch_over_stream<S: Read + Write>(
 }
 
 #[inline]
-fn check_no_crlf(s: &str) -> Result<(), ProtocolError> {
-    if s.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+pub(crate) fn check_header_value(s: &str) -> Result<(), ProtocolError> {
+    if s.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
         return Err(ProtocolError::InvalidHttp("forbidden control byte in header"));
     }
     Ok(())

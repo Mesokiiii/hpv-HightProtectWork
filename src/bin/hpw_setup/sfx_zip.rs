@@ -1,10 +1,20 @@
 //! Authenticode-safe SFX trailer locator and pure-Rust STORED ZIP reader.
 
+#[path = "sfx_validate.rs"]
+mod validate;
+
+use std::collections::HashSet;
+
 use new_hpw::crypto::hash::blake3::blake3_hash;
 use new_hpw::updater::self_upd::authenticode::inspect_pe_authenticode;
 
+pub use validate::validate_entry_name;
+use validate::{crc32, ct_eq_32, u16_le, u32_le, u64_le};
+
 pub const SFX_MAGIC: &[u8; 8] = b"NHPWSFX1";
 pub const TRAILER_LEN: usize = 56;
+pub const MAX_EXE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 const EOCD_SIG: u32 = 0x0605_4B50;
 const CD_SIG: u32 = 0x0201_4B50;
 const LH_SIG: u32 = 0x0403_4B50;
@@ -15,6 +25,9 @@ pub struct SfxEntry<'a> {
 }
 
 pub fn extract_sfx_entries(exe_bytes: &[u8]) -> Result<Vec<SfxEntry<'_>>, String> {
+    if exe_bytes.len() as u64 > MAX_EXE_BYTES {
+        return Err("SFX executable exceeds 256 MiB limit".into());
+    }
     parse_stored_zip(locate_verified_zip(exe_bytes)?)
 }
 
@@ -48,25 +61,47 @@ fn parse_stored_zip(zip: &[u8]) -> Result<Vec<SfxEntry<'_>>, String> {
         .rev()
         .find(|&p| u32_le(zip, p) == EOCD_SIG && (u16_le(zip, p + 20) as usize) == zip.len() - p - 22)
         .ok_or_else(|| "ZIP EOCD record not found".to_string())?;
-    let count = u16_le(zip, eocd + 10) as usize;
+    let (disk, cd_disk) = (u16_le(zip, eocd + 4), u16_le(zip, eocd + 6));
+    let (disk_count, count) = (u16_le(zip, eocd + 8) as usize, u16_le(zip, eocd + 10) as usize);
+    if disk != 0 || cd_disk != 0 || disk_count != count {
+        return Err("multi-disk ZIP archives are not supported".into());
+    }
     let cd_size = u32_le(zip, eocd + 12) as usize;
     let cd_off = u32_le(zip, eocd + 16) as usize;
     let cd_end = cd_off.checked_add(cd_size).filter(|&e| count > 0 && e <= eocd)
         .ok_or_else(|| "ZIP central directory out of bounds or empty".to_string())?;
     let mut entries = Vec::with_capacity(count);
-    let mut cur = cd_off;
+    let mut seen = HashSet::with_capacity(count);
+    let mut ranges = Vec::with_capacity(count);
+    let (mut cur, mut total_bytes) = (cd_off, 0u64);
     for _ in 0..count {
-        let (entry, next_cur) = parse_cd_entry(zip, cur, cd_end)?;
-        if entries.iter().any(|e: &SfxEntry<'_>| e.name == entry.name) {
+        let (entry, next_cur, span) = parse_cd_entry(zip, cur, cd_off, cd_end)?;
+        if !seen.insert(entry.name) {
             return Err(format!("duplicate ZIP entry: {}", entry.name));
         }
+        total_bytes = total_bytes
+            .checked_add(entry.data.len() as u64)
+            .filter(|&t| t <= MAX_TOTAL_EXTRACTED_BYTES)
+            .ok_or_else(|| "SFX extracted size exceeds 512 MiB limit".to_string())?;
+        ranges.push(span);
         entries.push(entry);
         cur = next_cur;
+    }
+    if cur != cd_end {
+        return Err("ZIP central directory size mismatch".into());
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    for w in ranges.windows(2) {
+        if w[0].1 > w[1].0 {
+            return Err("overlapping ZIP entry ranges detected".into());
+        }
     }
     Ok(entries)
 }
 
-fn parse_cd_entry(zip: &[u8], cur: usize, cd_end: usize) -> Result<(SfxEntry<'_>, usize), String> {
+fn parse_cd_entry(
+    zip: &[u8], cur: usize, cd_off: usize, cd_end: usize,
+) -> Result<(SfxEntry<'_>, usize, (usize, usize)), String> {
     if cur + 46 > cd_end || u32_le(zip, cur) != CD_SIG {
         return Err("invalid ZIP central directory header".into());
     }
@@ -84,54 +119,18 @@ fn parse_cd_entry(zip: &[u8], cur: usize, cd_end: usize) -> Result<(SfxEntry<'_>
     validate_entry_name(name)?;
     let next_cur = nend.checked_add(xlen).and_then(|v| v.checked_add(clen)).filter(|&e| e <= cd_end)
         .ok_or_else(|| "CD entry exceeds bounds".to_string())?;
-    if lh + 30 > zip.len() || u32_le(zip, lh) != LH_SIG || u16_le(zip, lh + 8) != 0 {
+    if lh.checked_add(30).is_none_or(|e| e > cd_off) || u32_le(zip, lh) != LH_SIG || u16_le(zip, lh + 8) != 0 {
         return Err(format!("invalid local file header for {name}"));
     }
     let (lh_nlen, lh_xlen) = (u16_le(zip, lh + 26) as usize, u16_le(zip, lh + 28) as usize);
     let data_off = lh.checked_add(30).and_then(|v| v.checked_add(lh_nlen)).and_then(|v| v.checked_add(lh_xlen))
-        .filter(|&e| e <= zip.len()).ok_or_else(|| format!("local header bounds error for {name}"))?;
+        .filter(|&e| e <= cd_off).ok_or_else(|| format!("local header bounds error for {name}"))?;
     if lh_nlen != nlen || &zip[lh + 30..lh + 30 + lh_nlen] != name.as_bytes() {
         return Err(format!("local header filename mismatch for {name}"));
     }
-    let data_end = data_off.checked_add(uncomp).filter(|&e| e <= zip.len())
-        .ok_or_else(|| format!("entry data out of bounds for {name}"))?;
+    let data_end = data_off.checked_add(uncomp).filter(|&e| e <= cd_off)
+        .ok_or_else(|| format!("entry data overlaps CD or out of bounds for {name}"))?;
     let data = &zip[data_off..data_end];
     if crc32(data) != crc { return Err(format!("CRC32 mismatch for {name}")); }
-    Ok((SfxEntry { name, data }, next_cur))
+    Ok((SfxEntry { name, data }, next_cur, (lh, data_end)))
 }
-
-pub fn validate_entry_name(name: &str) -> Result<(), String> {
-    let ok = !name.is_empty() && name != "." && !name.contains("..")
-        && name.bytes().all(|b| (0x20..=0x7E).contains(&b) && !matches!(b, b'/' | b'\\' | b':'));
-    if ok { Ok(()) } else { Err(format!("unsafe ZIP entry name rejected: {name:?}")) }
-}
-
-pub fn crc32(data: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut t = [0u32; 256];
-        let mut i = 0;
-        while i < 256 {
-            let (mut c, mut k) = (i as u32, 0);
-            while k < 8 {
-                c = if (c & 1) != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-                k += 1;
-            }
-            t[i] = c;
-            i += 1;
-        }
-        t
-    };
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data { crc = TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8); }
-    !crc
-}
-
-fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut diff = 0u8;
-    for i in 0..32 { diff |= a[i] ^ b[i]; }
-    std::hint::black_box(diff) == 0
-}
-
-fn u16_le(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
-fn u32_le(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) }
-fn u64_le(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) }

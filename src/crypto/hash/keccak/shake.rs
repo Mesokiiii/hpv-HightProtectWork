@@ -26,7 +26,7 @@ impl Shake128 {
     /// Absorbs input bytes prior to finalization.
     #[inline]
     pub fn update(&mut self, data: &[u8]) {
-        debug_assert!(!self.finalized, "Shake128::update called after finalize_xof");
+        assert!(!self.finalized, "Shake128::update called after finalize_xof");
         self.sponge.absorb(data);
     }
 
@@ -74,7 +74,7 @@ impl Shake256 {
     /// Absorbs input bytes prior to finalization.
     #[inline]
     pub fn update(&mut self, data: &[u8]) {
-        debug_assert!(!self.finalized, "Shake256::update called after finalize_xof");
+        assert!(!self.finalized, "Shake256::update called after finalize_xof");
         self.sponge.absorb(data);
     }
 

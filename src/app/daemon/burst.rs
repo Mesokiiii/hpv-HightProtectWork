@@ -59,13 +59,13 @@ impl DaemonService {
         S: Read + Write + Send + 'static,
         W: FnOnce() + Send + 'static,
     {
-        if !acquire_worker_slot(&active) {
+        if shutdown.load(Ordering::Acquire) || !acquire_worker_slot(&active, &shutdown) {
             return false;
         }
         let active_w = Arc::clone(&active);
         let spawned = std::thread::Builder::new()
             .name("hpwd-ipc".into())
-            .stack_size(256 * 1024)
+            .stack_size(512 * 1024)
             .spawn(move || {
                 let shut = matches!(Self::serve_shared_stream(&svc, token, &mut stream), Ok(true));
                 drop(stream);
@@ -97,10 +97,16 @@ impl DaemonService {
     }
 }
 
-fn acquire_worker_slot(active: &AtomicUsize) -> bool {
+fn acquire_worker_slot(active: &AtomicUsize, shutdown: &AtomicBool) -> bool {
     for _ in 0..50 {
+        if shutdown.load(Ordering::Acquire) {
+            return false;
+        }
         let mut cur = active.load(Ordering::Acquire);
         while cur < MAX_IPC_WORKERS {
+            if shutdown.load(Ordering::Acquire) {
+                return false;
+            }
             match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) => return true,
                 Err(actual) => cur = actual,

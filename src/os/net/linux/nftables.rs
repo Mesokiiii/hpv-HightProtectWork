@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
+use super::nftables_exec::run_nft_script;
 use crate::os::net::{OsNetError, OsNetResult};
 
 /// Dedicated `inet` table owned exclusively by the `new_hpw` kill-switch.
@@ -30,6 +31,9 @@ impl NftKillSwitchConfig {
         }
         if self.server_port == 0 { return Err(OsNetError::InvalidInput("server_port must be in 1..=65535")); }
         if self.server_ip.is_unspecified() { return Err(OsNetError::InvalidInput("server_ip must not be unspecified")); }
+        if matches!(self.server_ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some()) {
+            return Err(OsNetError::InvalidInput("server_ip must not be IPv4-mapped IPv6"));
+        }
         Ok(())
     }
 }
@@ -49,17 +53,22 @@ pub fn render_nft_apply_script(cfg: &NftKillSwitchConfig) -> OsNetResult<String>
          \x20   chain output {{\n\
          \x20       type filter hook output priority 0; policy drop;\n\
          \x20       oifname \"lo\" accept\n\
-         \x20       ct state established,related accept\n\
-         \x20       {fam} daddr {} {proto} dport {} accept\n",
-        cfg.server_ip, cfg.server_port
+         \x20       oifname != \"{tun}\" udp dport 53 counter drop\n\
+         \x20       oifname != \"{tun}\" tcp dport 53 counter drop\n\
+         \x20       oifname != \"{tun}\" udp dport 853 counter drop\n\
+         \x20       oifname != \"{tun}\" tcp dport 853 counter drop\n\
+         \x20       oifname \"{tun}\" ct state established,related accept\n\
+         \x20       {fam} daddr {ip} {proto} dport {port} ct state established,related accept\n\
+         \x20       {fam} daddr {ip} {proto} dport {port} accept\n",
+        ip = cfg.server_ip, port = cfg.server_port
     );
     if cfg.allow_dns_on_tun {
         let _ = write!(
             s,
             "        oifname \"{tun}\" udp dport 53 accept\n\
              \x20       oifname \"{tun}\" tcp dport 53 accept\n\
-             \x20       oifname != \"{tun}\" udp dport 53 counter drop\n\
-             \x20       oifname != \"{tun}\" tcp dport 53 counter drop\n"
+             \x20       oifname \"{tun}\" udp dport 853 accept\n\
+             \x20       oifname \"{tun}\" tcp dport 853 accept\n"
         );
     }
     let _ = writeln!(s, "        oifname \"{tun}\" accept");
@@ -70,7 +79,11 @@ pub fn render_nft_apply_script(cfg: &NftKillSwitchConfig) -> OsNetResult<String>
         );
     }
     if cfg.allow_dhcp {
-        s.push_str("        udp sport 68 udp dport 67 accept\n        udp sport 546 udp dport 547 accept\n");
+        s.push_str(
+            "        ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept\n\
+             \x20       ip6 daddr { ff02::1:2, fe80::/10 } udp sport 546 udp dport 547 accept\n\
+             \x20       ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n",
+        );
     }
     s.push_str("        counter drop\n    }\n}\n");
     Ok(s)
@@ -119,24 +132,3 @@ impl Drop for NftKillSwitch {
         self.armed = false;
     }
 }
-
-#[cfg(target_os = "linux")]
-fn run_nft_script(script: &str) -> OsNetResult<()> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("nft").args(["-f", "-"])
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
-        .spawn().map_err(|e| OsNetError::io("nft spawn", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(script.as_bytes()).map_err(|e| OsNetError::io("nft stdin", e))?;
-    }
-    let out = child.wait_with_output().map_err(|e| OsNetError::io("nft wait", e))?;
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(OsNetError::io("nft -f -", if msg.is_empty() { out.status.to_string() } else { msg }));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_nft_script(_script: &str) -> OsNetResult<()> { Err(OsNetError::UnsupportedPlatform) }

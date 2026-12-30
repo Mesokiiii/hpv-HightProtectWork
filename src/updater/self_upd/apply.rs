@@ -1,12 +1,11 @@
 //! Safe staged self-update planner: validates PQ manifest, dual hashes, and Authenticode
 //! policy BEFORE any disk rename, and never executes unverified binaries.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::crypto::signatures::{HybridSignature, HybridVerifyingKey};
-use crate::updater::core_mgr::staging::stage_verified_artifact;
+use crate::updater::core_mgr::staging::{install_verified_temp_file, write_verified_temp};
 use crate::updater::error::UpdateError;
 use crate::updater::manifest::format::{ReleaseAsset, SemVer};
 use crate::updater::manifest::verify::{verify_asset_bytes, verify_manifest};
@@ -107,29 +106,23 @@ impl UpdatePlan {
 
     /// Executes the validated atomic staging & replacement plan WITHOUT launching the binary.
     ///
-    /// Re-verifies `payload` against the plan's pinned SHA3-512 + BLAKE3 hashes and runs
-    /// OS `WinVerifyTrust` (when required) BEFORE any target rename occurs.
+    /// Writes a single random temp file, verifies dual hashes and OS `WinVerifyTrust` (when
+    /// required) on that file, and reuses it directly for the atomic swap.
     pub fn execute(&self, staging_dir: &Path, payload: &[u8]) -> Result<Option<PathBuf>, UpdateError> {
         verify_asset_bytes(payload, &self.asset)?;
-
+        let file_name = self
+            .target_binary
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .ok_or(UpdateError::InvalidAsset("destination path missing valid filename"))?;
+        let tmp_path = write_verified_temp(staging_dir, file_name, payload, &self.asset)?;
         if self.auth_policy == AuthenticodePolicy::RequireOsTrusted {
-            fs::create_dir_all(staging_dir)?;
-            let probe = staging_dir.join(format!("{}.authcheck.tmp", std::process::id()));
-            let _ = fs::remove_file(&probe);
-            let write_res = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&probe)
-                .and_then(|mut f| f.write_all(payload).and_then(|()| f.sync_all()));
-            if let Err(err) = write_res {
-                let _ = fs::remove_file(&probe);
-                return Err(UpdateError::from(err));
+            if let Err(err) = verify_file_authenticode(&tmp_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
             }
-            let auth_res = verify_file_authenticode(&probe);
-            let _ = fs::remove_file(&probe);
-            auth_res?;
         }
-
-        stage_verified_artifact(staging_dir, &self.target_binary, payload, &self.asset)
+        install_verified_temp_file(&tmp_path, &self.target_binary, &self.asset)
     }
 }

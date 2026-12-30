@@ -129,16 +129,21 @@ pub(super) fn bench_mlkem_1024() -> BenchRow {
 
 /// Dual Classical + PQ Hybrid Signature (Ed25519 + WOTS+/Merkle SHAKE256) sign + verify.
 pub(super) fn bench_hybrid_sig() -> BenchRow {
-    let sk = HybridSigningKey::from_seed(&[0x7Au8; 32]);
-    let vk = sk.verifying_key();
+    let mut seed = [0x7Au8; 32];
+    let mut sk = HybridSigningKey::from_seed(&seed);
+    let mut vk = sk.verifying_key();
     let msg = [0x9Bu8; 64];
-    let mut leaf = 0u8;
+    let mut leaf = 0u64;
 
     measure("HybridSig (Ed25519+WOTS+ s+v)", None, 1, 1, 1_000, || {
-        let sig = sk.sign_with_leaf(leaf & 15, black_box(msg.as_slice())).unwrap();
+        let slot = (leaf & 15) as u8;
+        if leaf > 0 && slot == 0 {
+            seed[0] = seed[0].wrapping_add(1);
+            sk = HybridSigningKey::from_seed(&seed);
+            vk = sk.verifying_key();
+        }
+        let sig = sk.sign_with_leaf(slot, black_box(msg.as_slice())).unwrap();
         let ok = verify(&vk, black_box(msg.as_slice()), &sig);
-        debug_assert!(ok);
-        black_box(ok);
-        leaf = leaf.wrapping_add(1);
+        debug_assert!(ok); black_box(ok); leaf = leaf.wrapping_add(1);
     })
 }

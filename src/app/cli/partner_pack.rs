@@ -10,15 +10,18 @@ use crate::app::theme::quota::{MAX_ASSET_BYTES, MAX_CSS_BYTES};
 use crate::crypto::hash::blake3::blake3_hash;
 use crate::storage::store::route_bundle::{pack_signed_routes, parse_rules_json};
 
-use super::partner_ops::{load_ed25519_key, read_regular_bounded};
-use super::zip_store::write_store_zip_checked;
+use super::hex_util::{read_regular_bounded, write_file_atomic};
+use super::partner_ops::load_ed25519_key;
+use super::zip_store::{write_store_zip_entries_checked, ZipEntry};
 
 const MAX_BOOTSTRAP_BYTES: usize = 8192;
+const MAX_BUNDLE_BIN_BYTES: usize = 256 * 1024 * 1024;
 
-const BUNDLE_BINARIES: &[&str] = &[
-    "hpw-ui.exe", "hpwd.exe", "hpw-tray.exe", "new_hpw.exe", "xray.exe", "wintun.dll",
-    "hpw-ui", "hpwd", "hpw-tray", "new_hpw", "xray",
-    "geoip.dat", "geosite.dat",
+const BUNDLE_BINARIES: &[(&str, bool)] = &[
+    ("hpw-ui.exe", true), ("hpwd.exe", true), ("hpw-tray.exe", true), ("new_hpw.exe", true), ("xray.exe", true),
+    ("wintun.dll", false),
+    ("hpw-ui", true), ("hpwd", true), ("hpw-tray", true), ("new_hpw", true), ("xray", true),
+    ("geoip.dat", false), ("geosite.dat", false),
 ];
 
 /// Packs `theme.css` and `assets/*` from `src_dir` into a signed `.hpwtheme` bundle.
@@ -90,19 +93,21 @@ pub(super) fn run_build_bundle(
 ) -> Result<String, String> {
     let boot_raw = read_regular_bounded(bootstrap_path, MAX_BOOTSTRAP_BYTES)?;
     let boot = parse_and_verify_bootstrap(&boot_raw)?;
-    let mut owned: Vec<(String, Vec<u8>)> = Vec::with_capacity(BUNDLE_BINARIES.len() + 1);
-    for &fname in BUNDLE_BINARIES {
+    let mut owned: Vec<(String, Vec<u8>, bool)> = Vec::with_capacity(BUNDLE_BINARIES.len() + 1);
+    for &(fname, exec) in BUNDLE_BINARIES {
         let p = release_dir.join(fname);
         let Ok(meta) = fs::symlink_metadata(&p) else { continue };
         if meta.file_type().is_symlink() || !meta.is_file() { continue; }
-        owned.push((fname.to_owned(), fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?));
+        owned.push((fname.to_owned(), read_regular_bounded(&p, MAX_BUNDLE_BIN_BYTES)?, exec));
     }
-    owned.push(("partner_bootstrap.json".to_owned(), boot_raw));
-    let refs: Vec<(&str, &[u8])> = owned.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
-    let zip = write_store_zip_checked(&refs)?;
-    write_output(out_zip, &zip)?;
+    owned.push(("partner_bootstrap.json".to_owned(), boot_raw, false));
+    let refs: Vec<ZipEntry<'_>> = owned.iter()
+        .map(|(n, b, exec)| ZipEntry { name: n.as_str(), data: b.as_slice(), executable: *exec })
+        .collect();
+    let zip = write_store_zip_entries_checked(&refs)?;
+    write_file_atomic(out_zip, &zip, false)?;
     let zip_hash = to_hex(&blake3_hash(&zip));
-    let names: Vec<&str> = owned.iter().map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = owned.iter().map(|(n, _, _)| n.as_str()).collect();
     Ok(if json {
         let files_json = names.iter().map(|n| format!("\"{}\"", json_esc(n))).collect::<Vec<_>>().join(",");
         format!(
@@ -118,10 +123,7 @@ pub(super) fn run_build_bundle(
 }
 
 fn write_output(path: &Path, data: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    }
-    fs::write(path, data).map_err(|e| format!("write {}: {e}", path.display()))
+    write_file_atomic(path, data, false)
 }
 
 pub(super) fn to_hex(bytes: &[u8]) -> String {

@@ -20,7 +20,23 @@ function appendChildSafe(parent, child) {
 }
 
 const BOOL_PROPS = new Set(['disabled', 'hidden', 'checked', 'selected', 'open', 'readOnly', 'required']);
-const FORBIDDEN_ATTRS = new Set(['innerhtml', 'outerhtml', 'style', 'srcdoc']);
+const FORBIDDEN_ATTRS = new Set(['innerhtml', 'outerhtml', 'style', 'srcdoc', 'formaction', 'xlink:href']);
+
+export function isSafeHref(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  if (/[\u0000-\u001F\u007F]/.test(s)) return false;
+  if (s.startsWith('#')) return true;
+  if (/^(?:https?|tg):\/\//i.test(s)) return true;
+  if (s.startsWith('//')) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return false;
+  return true;
+}
+
+export function t(key, params) {
+  const api = window.HPW_I18N;
+  return api && typeof api.t === 'function' ? api.t(key, params) : String(key);
+}
 
 export function el(tag, attrs = null, ...children) {
   const node = document.createElement(tag);
@@ -37,14 +53,14 @@ export function el(tag, attrs = null, ...children) {
         for (const [dk, dv] of Object.entries(v)) {
           if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
         }
-      } else if (k.startsWith('on') && typeof v === 'function') {
-        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (lower.startsWith('on')) {
+        if (typeof v === 'function') node.addEventListener(lower.slice(2), v);
       } else if (BOOL_PROPS.has(k)) {
         node[k] = Boolean(v);
       } else if (k === 'value' || k === 'max' || k === 'min') {
         node[k] = v;
       } else {
-        if (lower === 'href' && /^\s*javascript:/i.test(String(v))) continue;
+        if (lower === 'href' && !isSafeHref(v)) continue;
         node.setAttribute(k, String(v));
       }
     }
@@ -396,11 +412,12 @@ export function inferGeo(name = '', host = '') {
     if (tok && ISO_NAMES_RU[tok[1]]) iso = tok[1];
   }
 
+  const locName = (code) => window.HPW_I18N?.countryName?.(code) || ISO_NAMES_RU[code] || '';
   const clean = stripLeadingFlags(rawName);
   const parts = clean.split(/\s*[|·•—–]\s*|\s+-\s+/).map((x) => x.trim()).filter(Boolean);
-  let country = parts[0] || ISO_NAMES_RU[iso] || rawHost || 'Сервер';
-  if (iso && ISO_NAMES_RU[iso] && /^#?\d+$/.test(country)) {
-    country = `${ISO_NAMES_RU[iso]} ${country.replace(/^#/, '')}`;
+  let country = parts[0] || locName(iso) || rawHost || t('common.server');
+  if (iso && locName(iso) && /^#?\d+$/.test(country)) {
+    country = `${locName(iso)} ${country.replace(/^#/, '')}`;
   }
   const city = parts.length > 1 ? parts.slice(1).join(' · ') : '';
   return { iso, country, city };
@@ -415,6 +432,12 @@ export function plural(n, one, few, many) {
   return many;
 }
 
+export function pluralCount(kindKey, n) {
+  const api = window.HPW_I18N;
+  const word = api && typeof api.pluralKey === 'function' ? api.pluralKey(kindKey, n) : kindKey;
+  return api?.getLocale?.() === 'zh-CN' ? `${n} ${word}` : `${n} ${word}`;
+}
+
 export function formatTimer(sec) {
   const n = Math.max(0, Math.floor(Number(sec) || 0));
   const h = String(Math.floor(n / 3600)).padStart(2, '0');
@@ -424,28 +447,36 @@ export function formatTimer(sec) {
 }
 
 export function formatBytesRu(bytes) {
+  const api = window.HPW_I18N;
+  if (api && typeof api.formatBytes === 'function') return api.formatBytes(bytes);
   const n = Number(bytes) || 0;
-  if (n <= 0) return '0 Б';
-  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  if (n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let val = n;
   let u = 0;
   while (val >= 1024 && u < units.length - 1) {
     val /= 1024;
     u++;
   }
-  if (u === 0) return `${Math.round(val)} Б`;
+  if (u === 0) return `${Math.round(val)} ${units[0]}`;
   const str = val >= 100 ? String(Math.round(val)) : val.toFixed(1).replace(/\.0$/, '');
-  return `${str.replace('.', ',')} ${units[u]}`;
+  return `${str} ${units[u]}`;
 }
 
-const MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+export function formatSpeed(bps) {
+  const api = window.HPW_I18N;
+  if (api && typeof api.formatSpeed === 'function') return api.formatSpeed(bps);
+  return `${formatBytesRu(bps)}/s`;
+}
 
 export function formatExpireRu(epochSec) {
+  const api = window.HPW_I18N;
+  if (api && typeof api.formatExpire === 'function') return api.formatExpire(epochSec);
   const ts = Number(epochSec) || 0;
-  if (ts <= 0) return 'Бессрочно';
+  if (ts <= 0) return t('units.forever');
   const d = new Date(ts * 1000);
-  if (Number.isNaN(d.getTime())) return 'Бессрочно';
-  return `До ${d.getDate()} ${MONTHS_RU[d.getMonth()]}`;
+  if (Number.isNaN(d.getTime())) return t('units.forever');
+  return d.toLocaleDateString();
 }
 
 export function safeHostFromUrl(url) {

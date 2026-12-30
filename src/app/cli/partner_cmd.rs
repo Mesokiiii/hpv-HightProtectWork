@@ -12,7 +12,7 @@ pub enum PartnerCmd {
     },
     PackTheme { key_path: PathBuf, theme_id: String, src_dir: PathBuf, out_path: PathBuf, json: bool },
     PackRouting { key_path: PathBuf, in_path: PathBuf, out_path: PathBuf, json: bool },
-    Verify { input: String, json: bool },
+    Verify { input: String, expected_pk: Option<String>, json: bool },
     BuildBundle { bootstrap_path: PathBuf, release_dir: PathBuf, out_zip: PathBuf, json: bool },
 }
 
@@ -35,7 +35,7 @@ fn partner_usage() -> String {
         "               [--title <str>] [--provider-id <id>] [--invite <tok>] [--inline-pk|--no-inline-pk] [--json]\n",
         "  pack-theme   --key <hex> --id <theme_id> --src <dir> --out <file.hpwtheme> [--json]\n",
         "  pack-routing --key <hex> --in <rules.json> --out <file.hpwroute> [--json]\n",
-        "  verify       <newhpw://crypt1/... | partner_bootstrap.json> [--json]\n",
+        "  verify       <newhpw://crypt1/... | partner_bootstrap.json> [--expected-pk <hex|b64url>] [--json]\n",
         "  build-bundle --bootstrap <partner_bootstrap.json> --release-dir <dir> --out <bundle.zip> [--json]"
     ).to_owned()
 }
@@ -45,19 +45,21 @@ struct Opts { kv: Vec<(String, String)>, pos: Vec<String>, json: bool, inline_pk
 fn scan_opts(args: &[String], allow_inline_pk: bool) -> Result<Opts, String> {
     let (mut kv, mut pos, mut json, mut inline_pk, mut i) = (Vec::new(), Vec::new(), false, None, 0);
     while i < args.len() {
-        let (k, inline) = args[i].split_once('=').map_or((args[i].as_str(), None), |(a, b)| (a, Some(b)));
+        let tok = args[i].as_str();
+        if !tok.starts_with('-') { pos.push(tok.to_owned()); i += 1; continue; }
+        let (k, inline) = tok.split_once('=').map_or((tok, None), |(a, b)| (a, Some(b)));
         match k {
-            "--json" => json = true,
-            "--inline-pk" if allow_inline_pk => inline_pk = Some(true),
-            "--no-inline-pk" if allow_inline_pk => inline_pk = Some(false),
-            s if s.starts_with('-') => {
-                let v = inline.map(str::to_owned).ok_or(()).or_else(|_| {
-                    i += 1; args.get(i).cloned().ok_or_else(|| format!("option '{s}' requires a value"))
-                })?;
+            "--json" if inline.is_none() => json = true,
+            "--inline-pk" if allow_inline_pk && inline.is_none() => inline_pk = Some(true),
+            "--no-inline-pk" if allow_inline_pk && inline.is_none() => inline_pk = Some(false),
+            s => {
+                let v = match inline {
+                    Some(val) => val.to_owned(),
+                    None => { i += 1; args.get(i).cloned().ok_or_else(|| format!("option '{s}' requires a value"))? }
+                };
                 if v.trim().is_empty() { return Err(format!("option '{s}' requires a non-empty value")); }
                 kv.push((s.to_owned(), v));
             }
-            s => pos.push(s.to_owned()),
         }
         i += 1;
     }
@@ -102,12 +104,15 @@ fn parse_encrypt_link(args: &[String]) -> Result<PartnerCmd, String> {
 fn parse_verify(args: &[String]) -> Result<PartnerCmd, String> {
     let o = scan_opts(args, false)?;
     if o.pos.len() > 1 { return Err(format!("unexpected verify argument '{}'", o.pos[1])); }
-    let mut input = o.pos.first().cloned();
+    let (mut input, mut expected_pk) = (o.pos.first().cloned(), None);
     for (k, v) in o.kv {
-        if matches!(k.as_str(), "--in" | "--input" | "-i") { input = Some(v); }
-        else { return Err(format!("unknown verify option '{k}'")); }
+        match k.as_str() {
+            "--in" | "--input" | "-i" => input = Some(v),
+            "--expected-pk" | "--pin-pk" => expected_pk = Some(v),
+            s => return Err(format!("unknown verify option '{s}'")),
+        }
     }
-    Ok(PartnerCmd::Verify { input: input.ok_or("verify requires a crypt1 URI or bootstrap file path")?, json: o.json })
+    Ok(PartnerCmd::Verify { input: input.ok_or("verify requires a crypt1 URI or bootstrap file path")?, expected_pk, json: o.json })
 }
 
 fn parse_pack_or_bundle(sub: &str, args: &[String]) -> Result<PartnerCmd, String> {
@@ -127,17 +132,8 @@ fn parse_pack_or_bundle(sub: &str, args: &[String]) -> Result<PartnerCmd, String
         }
     }
     match sub {
-        "pack-theme" => Ok(PartnerCmd::PackTheme {
-            key_path: key.ok_or("pack-theme requires --key")?, theme_id: id.ok_or("pack-theme requires --id")?,
-            src_dir: src.ok_or("pack-theme requires --src")?, out_path: out.ok_or("pack-theme requires --out")?, json: o.json,
-        }),
-        "pack-routing" => Ok(PartnerCmd::PackRouting {
-            key_path: key.ok_or("pack-routing requires --key")?, in_path: inp.ok_or("pack-routing requires --in")?,
-            out_path: out.ok_or("pack-routing requires --out")?, json: o.json,
-        }),
-        _ => Ok(PartnerCmd::BuildBundle {
-            bootstrap_path: boot.ok_or("build-bundle requires --bootstrap")?,
-            release_dir: rel.ok_or("build-bundle requires --release-dir")?, out_zip: out.ok_or("build-bundle requires --out")?, json: o.json,
-        }),
+        "pack-theme" => Ok(PartnerCmd::PackTheme { key_path: key.ok_or("pack-theme requires --key")?, theme_id: id.ok_or("pack-theme requires --id")?, src_dir: src.ok_or("pack-theme requires --src")?, out_path: out.ok_or("pack-theme requires --out")?, json: o.json }),
+        "pack-routing" => Ok(PartnerCmd::PackRouting { key_path: key.ok_or("pack-routing requires --key")?, in_path: inp.ok_or("pack-routing requires --in")?, out_path: out.ok_or("pack-routing requires --out")?, json: o.json }),
+        _ => Ok(PartnerCmd::BuildBundle { bootstrap_path: boot.ok_or("build-bundle requires --bootstrap")?, release_dir: rel.ok_or("build-bundle requires --release-dir")?, out_zip: out.ok_or("build-bundle requires --out")?, json: o.json }),
     }
 }

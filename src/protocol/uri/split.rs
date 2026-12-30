@@ -1,5 +1,7 @@
 //! Zero-allocation structural URI splitter and `host:port` parser (IPv4/IPv6/domain).
 
+use std::net::Ipv6Addr;
+
 use crate::protocol::error::ProtocolError;
 
 /// Zero-copy structural view of `scheme://[userinfo@]host:port[/path][?query][#fragment]`.
@@ -72,7 +74,7 @@ pub fn parse_host_port_opt_default(
     let (host, port) = if let Some(rest) = s.strip_prefix('[') {
         let close = rest.find(']').ok_or(ProtocolError::InvalidHostPort)?;
         let h = &rest[..close];
-        if h.is_empty() || !h.contains(':') {
+        if h.parse::<Ipv6Addr>().is_err() {
             return Err(ProtocolError::InvalidHostPort);
         }
         let tail = &rest[close + 1..];
@@ -83,7 +85,7 @@ pub fn parse_host_port_opt_default(
         } else {
             return Err(ProtocolError::InvalidHostPort);
         };
-        (h, p)
+        return Ok((h.to_owned(), p));
     } else if let Some(colon) = s.rfind(':') {
         let h = &s[..colon];
         if h.is_empty() || h.contains(':') {
@@ -104,6 +106,9 @@ pub fn parse_host_port_opt_default(
 
 #[inline]
 fn parse_nonzero_port(s: &str) -> Result<u16, ProtocolError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProtocolError::InvalidHostPort);
+    }
     let port = s.parse::<u16>().map_err(|_| ProtocolError::InvalidHostPort)?;
     if port == 0 {
         return Err(ProtocolError::InvalidHostPort);
@@ -112,9 +117,11 @@ fn parse_nonzero_port(s: &str) -> Result<u16, ProtocolError> {
 }
 
 #[inline]
-fn is_valid_host_chars(host: &str) -> bool {
+pub(crate) fn is_valid_host_chars(host: &str) -> bool {
     !host.is_empty()
+        && !host.starts_with('.')
+        && !host.contains("..")
         && host
             .bytes()
-            .all(|b| b > 0x20 && b < 0x7F && !matches!(b, b'/' | b'?' | b'#' | b'@' | b'[' | b']'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }

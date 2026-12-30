@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use new_hpw::ipc::commands::IpcCommand;
+use new_hpw::ipc::commands::{IpcCommand, IpcResponse};
 use new_hpw::storage::ProfileStore;
 use tauri::State;
 
@@ -10,7 +10,7 @@ use crate::commands::dto::{ActionResult, RouteRuleDto, UiSettingsDto};
 use crate::state::AppBackendState;
 
 #[path = "settings_routes.rs"]
-mod settings_routes;
+pub(crate) mod settings_routes;
 
 use settings_routes::{apply_os_autostart, load_route_rules, persist_route_rules};
 
@@ -23,6 +23,9 @@ pub fn get_settings(state: State<'_, AppBackendState>) -> Result<UiSettingsDto, 
         .ok()
         .and_then(|raw| serde_json::from_str::<UiSettingsDto>(&raw).ok())
         .unwrap_or_default();
+    if dto.normalize_language().is_err() {
+        dto.language = "ru".to_owned();
+    }
     let wal = state.data_dir.join("profiles.wal");
     if wal.exists() {
         if let Ok(store) = ProfileStore::open(&wal) {
@@ -35,25 +38,36 @@ pub fn get_settings(state: State<'_, AppBackendState>) -> Result<UiSettingsDto, 
     Ok(dto)
 }
 
-/// Validates and persists UI settings, syncs `ProfileStore` (V1 + V2), and updates OS autostart.
+/// Validates, normalizes language, persists UI settings, syncs `ProfileStore`, and updates autostart.
 #[tauri::command]
 pub fn save_settings(
-    settings: UiSettingsDto,
+    mut settings: UiSettingsDto,
     state: State<'_, AppBackendState>,
 ) -> Result<UiSettingsDto, String> {
+    settings.normalize_language()?;
     settings.validate()?;
     persist_settings(&state.data_dir, &settings)?;
     apply_os_autostart(settings.autostart);
     Ok(settings)
 }
 
-/// Resets `ui_settings.json` and `ProfileStore` settings (V1 + V2) to defaults without wiping profiles.
+/// Resets `ui_settings.json` and `ProfileStore` settings (V1 + V2) and propagates kill-switch errors.
 #[tauri::command]
 pub fn reset_settings(state: State<'_, AppBackendState>) -> Result<UiSettingsDto, String> {
     let defaults = UiSettingsDto::default();
     persist_settings(&state.data_dir, &defaults)?;
     apply_os_autostart(false);
-    let _ = state.ipc.send_once_no_spawn(&IpcCommand::SetKillSwitch { enabled: false });
+    if state.ipc.is_daemon_online() {
+        match state.ipc.send_once_no_spawn(&IpcCommand::SetKillSwitch { enabled: false })? {
+            IpcResponse::Ok { .. } => {}
+            IpcResponse::Error { code, message } => {
+                return Err(format!("Не удалось сбросить kill switch ({code}): {message}"));
+            }
+            other => {
+                return Err(format!("Неожиданный ответ службы при сбросе kill switch: {other:?}"));
+            }
+        }
+    }
     Ok(defaults)
 }
 
@@ -63,7 +77,7 @@ pub fn list_route_rules(state: State<'_, AppBackendState>) -> Result<Vec<RouteRu
     load_route_rules(&state.data_dir)
 }
 
-/// Replaces all custom routing rules in `data_dir/routes.wal` with atomic validation.
+/// Atomically replaces all custom routing rules in `data_dir/routes.wal` via temp WAL + rename.
 #[tauri::command]
 pub fn save_route_rules(
     rules: Vec<RouteRuleDto>,
@@ -83,10 +97,6 @@ fn persist_settings(data_dir: &Path, dto: &UiSettingsDto) -> Result<(), String> 
         .map_err(|e| format!("write failed: {e}"))?;
     let mut store =
         ProfileStore::open(data_dir.join("profiles.wal")).map_err(|e| format!("WAL open: {e}"))?;
-    store
-        .save_settings(dto.to_app_settings())
-        .map_err(|e| format!("WAL settings error: {e}"))?;
-    store
-        .save_settings_v2(dto.to_app_settings_v2())
-        .map_err(|e| format!("WAL settings_v2 error: {e}"))
+    store.save_settings(dto.to_app_settings()).map_err(|e| format!("WAL settings error: {e}"))?;
+    store.save_settings_v2(dto.to_app_settings_v2()).map_err(|e| format!("WAL settings_v2 error: {e}"))
 }

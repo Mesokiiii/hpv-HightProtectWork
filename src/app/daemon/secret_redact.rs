@@ -1,10 +1,12 @@
 //! Single-pass secret redaction and redacted support diagnostic builder.
 
+use std::net::Ipv6Addr;
+
 use crate::os::net::tun_os::{has_wintun_dll, is_process_elevated};
 
 const REDACTED: &str = "[REDACTED]";
 
-/// Strips literal `secrets` (longest-first), UUIDs (`8-4-4-4-12`), and IPv4 addresses
+/// Strips literal `secrets` (longest-first), UUIDs (`8-4-4-4-12`), IPv6, and IPv4 addresses
 /// in a single byte pass without re-scanning replacements.
 pub fn redact_sensitive_text(raw: &str, secrets: &[&str]) -> String {
     if raw.is_empty() { return String::new(); }
@@ -21,6 +23,8 @@ pub fn redact_sensitive_text(raw: &str, secrets: &[&str]) -> String {
             out.push_str(&raw[last..i]); out.push_str(REDACTED); i += sec.len(); last = i;
         } else if is_uuid_at(b, i) {
             out.push_str(&raw[last..i]); out.push_str(REDACTED); i += 36; last = i;
+        } else if let Some(len) = match_ipv6_at(b, i) {
+            out.push_str(&raw[last..i]); out.push_str(REDACTED); i += len; last = i;
         } else if let Some(len) = match_ipv4_at(b, i) {
             out.push_str(&raw[last..i]); out.push_str(REDACTED); i += len; last = i;
         } else {
@@ -89,6 +93,22 @@ fn is_uuid_at(b: &[u8], i: usize) -> bool {
 }
 
 #[inline]
+fn match_ipv6_at(b: &[u8], i: usize) -> Option<usize> {
+    if !(b[i].is_ascii_hexdigit() || b[i] == b':') { return None; }
+    if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b':') { return None; }
+    let mut end = i;
+    while end < b.len() && (b[end].is_ascii_hexdigit() || matches!(b[end], b':' | b'.')) { end += 1; }
+    if end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') { return None; }
+    let mut cand = &b[i..end];
+    while cand.ends_with(b".") || (cand.ends_with(b":") && !cand.ends_with(b"::")) {
+        cand = &cand[..cand.len() - 1];
+    }
+    if cand.len() < 3 || !cand.contains(&b':') || cand == b"::" { return None; }
+    let s = core::str::from_utf8(cand).ok()?;
+    s.parse::<Ipv6Addr>().ok().map(|_| cand.len())
+}
+
+#[inline]
 fn match_ipv4_at(b: &[u8], i: usize) -> Option<usize> {
     if !b[i].is_ascii_digit() || (i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.')) { return None; }
     let mut pos = i;
@@ -122,5 +142,8 @@ mod tests {
         assert!(!rep.contains("tok_secret") && !rep.contains("198.51.100.7") && !rep.contains("aaaaaaaa-bbbb"));
         let no_blowup = redact_sensitive_text("tok E", &["tok", "REDACTED", "E"]);
         assert_eq!(no_blowup, "[REDACTED] [REDACTED]");
+        let v6 = redact_sensitive_text("dial [2001:db8::1]:443 mapped=::ffff:198.51.100.7 std::fmt", &[]);
+        assert_eq!(v6, "dial [[REDACTED]]:443 mapped=[REDACTED] std::fmt");
+        assert_eq!(redact_uris("a=https://x.test/tok,b=vless://u@h:443;ok"), "a=[REDACTED],b=[REDACTED];ok");
     }
 }

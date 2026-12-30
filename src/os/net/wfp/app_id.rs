@@ -18,10 +18,14 @@ pub fn normalize_wfp_app_path(path: &Path) -> OsNetResult<String> {
         .to_str()
         .ok_or(OsNetError::InvalidInput("WFP app path must be valid UTF-8"))?;
     let trimmed = raw.trim();
-    let normalized = if let Some(unc) = trimmed.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(unc) = trimmed.strip_prefix(r"\\?\unc\") {
-        format!(r"\\{unc}")
+    let tb = trimmed.as_bytes();
+    if tb.get(..14).is_some_and(|p| p.eq_ignore_ascii_case(br"\\?\GLOBALROOT"))
+        && matches!(tb.get(14), None | Some(b'\\') | Some(b'/'))
+    {
+        return Err(OsNetError::InvalidInput("WFP app path must not use GLOBALROOT prefix"));
+    }
+    let normalized = if tb.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(br"\\?\UNC\")) {
+        format!(r"\\{}", &trimmed[8..])
     } else if let Some(dos) = trimmed.strip_prefix(r"\\?\") {
         dos.to_owned()
     } else {

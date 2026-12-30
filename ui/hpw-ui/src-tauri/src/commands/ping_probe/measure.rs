@@ -1,4 +1,4 @@
-//! HTTP proxy RTT measurement and parallel TCP fallback ping workers.
+//! HTTP proxy RTT measurement and SSRF-guarded parallel TCP fallback ping workers.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::io::{Read, Write};
@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use new_hpw::net::tunnel::probe::tcp_ping;
+use new_hpw::protocol::sub::ssrf_guard::is_public_ip;
 use new_hpw::protocol::ServerProfile;
 
 use super::url::parse_http_status;
@@ -63,10 +64,7 @@ pub(super) fn run_tcp_fallback(
                         }
                         let i = indices[k];
                         let p = targets[i];
-                        let ms = (p.host.as_str(), p.port)
-                            .to_socket_addrs()
-                            .ok()
-                            .and_then(|mut it| it.next())
+                        let ms = resolve_public_addr(&p.host, p.port)
                             .and_then(|addr| tcp_ping(addr, TCP_FALLBACK_TIMEOUT_MS).rtt_ms_ceil())
                             .map(|v| v.min(u32::MAX as u64) as u32);
                         local.push((i, ms));
@@ -82,4 +80,16 @@ pub(super) fn run_tcp_fallback(
             rtts[i] = ms;
         }
     }
+}
+
+fn resolve_public_addr(host: &str, port: u16) -> Option<SocketAddr> {
+    let mut addrs = (host, port).to_socket_addrs().ok()?;
+    let first = addrs.next()?;
+    if !is_public_ip(first.ip()) {
+        return None;
+    }
+    if addrs.any(|a| !is_public_ip(a.ip())) {
+        return None;
+    }
+    Some(first)
 }

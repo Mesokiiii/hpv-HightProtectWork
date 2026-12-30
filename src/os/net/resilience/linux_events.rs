@@ -53,6 +53,7 @@ mod sys {
     pub const SOCK_FLAGS: c_int = 3 | 0x800 | 0x80000; // SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC
     pub const SOL_SOCKET: c_int = 1;
     pub const SO_RCVBUF: c_int = 8;
+    pub const MSG_TRUNC: c_int = 0x20;
     pub const ENOBUFS: c_int = 105;
 
     #[repr(C)]
@@ -101,20 +102,23 @@ impl LinuxNetlinkMonitor {
 
     /// Returns the raw fd for `EpollReactor` registration (`READABLE | EDGE_TRIGGERED`).
     #[inline] pub const fn raw_fd(&self) -> i32 { self.fd }
-    /// Suppresses link/address events for our own TUN interface index (`0` disables filtering).
     #[inline] pub fn set_ignore_ifindex(&mut self, ifindex: u32) { self.ignore_ifindex = ifindex; }
-    /// Returns the currently ignored interface index.
     #[inline] pub const fn ignore_ifindex(&self) -> u32 { self.ignore_ifindex }
 
     /// Drains all queued netlink datagrams into a stack buffer until `EAGAIN`/`EWOULDBLOCK`.
     #[cfg(target_os = "linux")]
     pub fn drain_events(&self) -> u32 {
         use std::io::{self, ErrorKind};
-        let (mut mask, mut overflow_hits, mut buf) = (0u32, 0u8, [0u8; 4096]);
+        let (mut mask, mut overflow_hits, mut buf) = (0u32, 0u8, [0u8; 16_384]);
         loop {
             // SAFETY: `self.fd` is an owned non-blocking netlink socket; `buf` is valid stack storage.
-            let n = unsafe { sys::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n > 0 { mask |= classify_netlink_batch(&buf[..(n as usize).min(buf.len())], self.ignore_ifindex); continue; }
+            let n = unsafe { sys::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), sys::MSG_TRUNC) };
+            if n > 0 {
+                let n_usize = n as usize;
+                if n_usize > buf.len() { mask |= LINUX_EVT_LINK | LINUX_EVT_ADDR | LINUX_EVT_ROUTE; }
+                mask |= classify_netlink_batch(&buf[..n_usize.min(buf.len())], self.ignore_ifindex);
+                continue;
+            }
             if n == 0 { break; }
             let err = io::Error::last_os_error();
             if err.kind() == ErrorKind::Interrupted { continue; }

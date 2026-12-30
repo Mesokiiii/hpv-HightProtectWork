@@ -16,11 +16,16 @@ use super::memory::MemoryPipeEnd;
 #[cfg(windows)]
 use core::ptr;
 #[cfg(windows)]
-use super::{win_acl::format_pipe_name, win_stream::WinNamedPipeStream};
-#[cfg(windows)]
-use crate::os::win32::ffi::constants::{
-    FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING,
+use super::{
+    win_acl::{format_pipe_name, PIPE_USER_ACCESS_MASK},
+    win_stream::WinNamedPipeStream,
 };
+#[cfg(windows)]
+use crate::os::win32::ffi::constants::{FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING};
+#[cfg(windows)]
+const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+#[cfg(windows)]
+const SECURITY_ANONYMOUS: u32 = 0x0000_0000;
 #[cfg(windows)]
 use crate::os::win32::ffi::kernel32::{CreateFileW, OwnedHandle};
 #[cfg(windows)]
@@ -92,7 +97,8 @@ impl IpcClient<MemoryPipeEnd> {
 
 #[cfg(windows)]
 impl IpcClient<WinNamedPipeStream> {
-    /// Connects to `\\.\pipe\newhpw-v1-<session_id>` with `GENERIC_READ | GENERIC_WRITE`.
+    /// Connects to `\\.\pipe\newhpw-v1-<session_id>` with minimal pipe R/W access
+    /// and `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`.
     pub fn connect_named_pipe(session_id: &str, token: IpcAuthToken) -> Result<Self, IpcError> {
         Ok(Self::new(open_named_pipe_client(session_id)?, token))
     }
@@ -112,15 +118,16 @@ impl IpcClient<WinNamedPipeStream> {
 fn open_named_pipe_client(session_id: &str) -> Result<WinNamedPipeStream, IpcError> {
     let pipe_name = format_pipe_name(session_id)?;
     let wide = to_wide_null(&pipe_name);
-    // SAFETY: `wide` is NUL-terminated UTF-16; opens an existing named pipe handle.
+    // SAFETY: `wide` is NUL-terminated UTF-16; opens an existing named pipe handle
+    // with anonymous SQOS to prevent server impersonation of the client token.
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            PIPE_USER_ACCESS_MASK,
             FILE_SHARE_NONE,
             ptr::null(),
             OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_NORMAL | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             ptr::null_mut(),
         )
     };

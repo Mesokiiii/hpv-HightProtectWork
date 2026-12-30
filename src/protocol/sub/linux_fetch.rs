@@ -1,15 +1,13 @@
-//! Native Linux subscription fetcher: pure-Rust TCP for `http://` and hardened stdin-config `curl` for `https://`.
+//! Native Linux subscription fetcher: SSRF-guarded plain HTTP and hardened stdin-config `curl` for HTTPS.
 
-use std::{fmt::Write as _, io::{Read, Write}, net::{TcpStream, ToSocketAddrs}, process::{Command, Stdio}, time::Duration};
+use std::{fmt::Write as _, io::{Read, Write}, net::{IpAddr, TcpStream}, process::{Command, Stdio}, time::Duration};
 use crate::protocol::error::ProtocolError;
 use crate::protocol::sub::{
+    fetch_common::{build_validated_headers, extract_location_header, opts_for_redirect, parse_raw_headers_meta, resolve_redirect_target, strip_sensitive_headers},
     fetcher::{fetch_over_stream, SubscriptionRequestOptions}, parser::parse_subscription_body,
-    ssrf_guard::{extract_url_origin, validate_public_https_url},
+    ssrf_guard::{extract_url_origin, is_public_host_literal, resolve_and_check_public_ip, validate_public_https_url},
     unwrap::{extract_html_redirector_sub_url, unwrap_subscription_input_url}, url::{parse_http_url, ParsedHttpUrl},
-    winhttp_fetch::{
-        build_validated_headers, extract_location_header, opts_for_redirect, parse_raw_headers_meta,
-        resolve_redirect_target, strip_sensitive_headers, FetchedSubscription, DEFAULT_MAX_BODY_BYTES, MAX_REDIRECT_HOPS,
-    },
+    winhttp_fetch::{FetchedSubscription, DEFAULT_MAX_BODY_BYTES, MAX_REDIRECT_HOPS},
 };
 use crate::protocol::uri::zeroize_bytes;
 
@@ -32,14 +30,18 @@ pub fn fetch_linux_subscription(url: &str, opts: &SubscriptionRequestOptions) ->
 fn fetch_linux_once(url: &str, opts: &SubscriptionRequestOptions) -> Result<(FetchedSubscription, Option<String>), ProtocolError> {
     let parsed = parse_http_url(url)?;
     let headers = build_validated_headers(&parsed, opts)?;
-    if !parsed.is_https { return fetch_plain_http(&parsed, opts); }
+    if !parsed.is_https {
+        if !opts.allow_insecure_http { return Err(ProtocolError::InvalidHttp("plain http:// URL blocked by policy")); }
+        if !is_public_host_literal(&parsed.host) { return Err(ProtocolError::InvalidHttp("URL blocked by SSRF policy")); }
+        return fetch_plain_http(&parsed, opts);
+    }
     validate_public_https_url(url).map_err(|_| ProtocolError::InvalidHttp("URL blocked by SSRF policy"))?;
     fetch_https_curl(parsed, url, opts, headers)
 }
 
-/// Builds strict argv `curl` flags (no `--location`, TLS >= 1.2, stdin `-K -` config).
+/// Builds strict argv `curl` flags (`-q` first to disable `.curlrc`, no `--location`, TLS >= 1.2, stdin `-K -`).
 pub fn build_curl_args() -> Vec<String> {
-    ["--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-time", "10", "--max-filesize", "4194304", "--dump-header", "-", "-K", "-"]
+    ["-q", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-time", "10", "--max-filesize", "4194304", "--dump-header", "-", "-K", "-"]
         .into_iter().map(str::to_owned).collect()
 }
 
@@ -56,7 +58,7 @@ fn esc_curl(s: &str) -> String {
     o
 }
 
-/// Splits `curl --dump-header -` output (skipping `1xx` interim blocks) into `(status, headers, body)`.
+/// Splits `curl --dump-header -` output (skipping `1xx` and proxy `200 Connection established` blocks).
 pub fn split_curl_headers_and_body(raw: &[u8]) -> Result<(u16, &str, &[u8]), ProtocolError> {
     let (mut rest, mut last) = (raw, None);
     loop {
@@ -69,14 +71,15 @@ pub fn split_curl_headers_and_body(raw: &[u8]) -> Result<(u16, &str, &[u8]), Pro
         let head = core::str::from_utf8(&rest[..pos]).map_err(|_| ProtocolError::InvalidHttp("non-UTF8 headers"))?;
         let mut p = head.lines().next().unwrap_or("").trim().split_ascii_whitespace();
         let code: u16 = p.next().filter(|s| s.starts_with("HTTP/")).and_then(|_| p.next()?.parse().ok()).ok_or(ProtocolError::InvalidHttp("invalid HTTP status line"))?;
+        let is_proxy_200 = code == 200 && p.collect::<Vec<_>>().join(" ").eq_ignore_ascii_case("connection established");
         (rest, last) = (&rest[pos + len..], Some((code, head)));
-        if !(100..200).contains(&code) { return Ok((code, head, rest)); }
+        if !(100..200).contains(&code) && !(is_proxy_200 && rest.starts_with(b"HTTP/")) { return Ok((code, head, rest)); }
     }
 }
 
 fn fetch_plain_http(parsed: &ParsedHttpUrl, opts: &SubscriptionRequestOptions) -> Result<(FetchedSubscription, Option<String>), ProtocolError> {
     let timeout = Duration::from_secs(TIMEOUT_SECS);
-    let addrs = (parsed.host.as_str(), parsed.port).to_socket_addrs().map_err(|e| ProtocolError::Io(e.to_string()))?;
+    let addrs = resolve_and_check_public_ip(&parsed.host, parsed.port)?;
     let mut s = addrs.into_iter().find_map(|a| TcpStream::connect_timeout(&a, timeout).ok()).ok_or_else(|| ProtocolError::Io("TCP connect failed".into()))?;
     let _ = (s.set_read_timeout(Some(timeout)), s.set_write_timeout(Some(timeout)));
     let mut parts = fetch_over_stream(&mut s, parsed, opts, DEFAULT_MAX_BODY_BYTES + MAX_HEADER_BYTES)?;
@@ -87,8 +90,15 @@ fn fetch_plain_http(parsed: &ParsedHttpUrl, opts: &SubscriptionRequestOptions) -
 }
 
 fn fetch_https_curl(mut parsed: ParsedHttpUrl, orig_url: &str, opts: &SubscriptionRequestOptions, mut headers: Vec<(String, String)>) -> Result<(FetchedSubscription, Option<String>), ProtocolError> {
-    let (orig_origin, args) = (extract_url_origin(orig_url), build_curl_args());
+    let (orig_origin, base_args) = (extract_url_origin(orig_url), build_curl_args());
     for hop in 0..=MAX_REDIRECT_HOPS {
+        let addrs = resolve_and_check_public_ip(&parsed.host, parsed.port)?;
+        let mut args = base_args.clone();
+        if parsed.host.parse::<IpAddr>().is_err() {
+            let ip = match addrs[0].ip() { IpAddr::V4(v4) => v4.to_string(), IpAddr::V6(v6) => format!("[{v6}]") };
+            args.push("--resolve".to_owned());
+            args.push(format!("{}:{}:{ip}", parsed.host, parsed.port));
+        }
         let mut cfg = build_curl_stdin_config(&format!("https://{}{}", parsed.host_header(), parsed.path_and_query), &opts.user_agent, &headers);
         let mut child = Command::new("curl").args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|e| { zeroize_bytes(&mut cfg); ProtocolError::Io(format!("curl spawn failed: {e}")) })?;
@@ -132,19 +142,5 @@ fn read_bounded<R: Read>(r: &mut R, limit: usize) -> Result<Vec<u8>, ProtocolErr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn splits_headers_and_builds_stdin_config_without_argv_leaks() {
-        let (code, head, body) = split_curl_headers_and_body(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\nProfile-Title: base64:TGludXg=\r\n\r\nHTTP/kept\nvless://t").unwrap();
-        assert_eq!((code, body, parse_raw_headers_meta(head).profile_title.as_deref()), (200, &b"HTTP/kept\nvless://t"[..], Some("Linux")));
-        assert_eq!(split_curl_headers_and_body(b"HTTP/1.1 302\r\nLocation: /x\r\n\r\nHTTP/1.1 200\r\n\r\n").unwrap().0, 302);
-        let args = build_curl_args();
-        assert!(args.iter().any(|a| a == "--tlsv1.2") && args.windows(2).any(|w| w == ["-K", "-"]) && !args.iter().any(|a| a == "--location" || a == "--max-redirs"));
-        let opts = SubscriptionRequestOptions { user_agent: "hpw/1".into(), hwid: Some("dev1".into()), ..Default::default() };
-        let parsed = parse_http_url("https://sub.example.com/feed?k=1").unwrap();
-        let cfg = String::from_utf8(build_curl_stdin_config("https://sub.example.com/feed?k=1", &opts.user_agent, &build_validated_headers(&parsed, &opts).unwrap())).unwrap();
-        assert!(cfg.contains("url = \"https://sub.example.com/feed?k=1\"") && cfg.contains("header = \"X-HWID: dev1\""));
-        assert!(matches!(fetch_linux_subscription("https://127.0.0.1/s", &opts), Err(ProtocolError::InvalidHttp(_))));
-    }
-}
+#[path = "linux_fetch_tests.rs"]
+mod tests;

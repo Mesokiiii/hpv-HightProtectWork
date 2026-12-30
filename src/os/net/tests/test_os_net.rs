@@ -33,9 +33,16 @@ fn wfp_strict_vpn_ruleset_priorities_ndp_dhcp_dns_and_validation() {
     let app_in = rules.iter().filter(|r| matches!(r.kind, WfpRuleKind::AllowApp { direction: WfpDirection::Inbound, remote_cidr: Some(_), .. })).count();
     let app_out = rules.iter().filter(|r| matches!(r.kind, WfpRuleKind::AllowApp { direction: WfpDirection::Outbound, remote_cidr: Some(_), .. })).count();
     assert_eq!((app_out, app_in), (2, 2));
-    // Verify DHCPv6 scoped to ff02::1:2/128 + fe80::/10 and ICMPv6 NDP 133..=136 (never 137)
-    let ndp_types: Vec<u16> = rules.iter().filter_map(|r| match r.kind { WfpRuleKind::AllowIcmpv6Ndp { icmp_type, .. } => Some(icmp_type), _ => None }).collect();
-    assert_eq!(ndp_types, vec![133, 135, 136, 134, 135, 136]);
+    // Verify DHCPv4 outbound is strictly 255.255.255.255/32 and no DHCP rule is unscoped.
+    let v4_bcast = (IpAddr::V4(Ipv4Addr::BROADCAST), 32u8);
+    assert!(rules.iter().filter(|r| matches!(r.kind, WfpRuleKind::AllowDhcp { .. })).all(|r| matches!(r.kind, WfpRuleKind::AllowDhcp { remote_cidr: Some(_), .. })));
+    assert!(rules.iter().any(|r| matches!(r.kind, WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V4, direction: WfpDirection::Outbound, remote_cidr: Some(c) } if c == v4_bcast)));
+    // Verify ICMPv6 NDP 133..=136 (never 137) strictly scoped to fe80::/10 or ff02::/16.
+    let ndp_ll = (IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0)), 10u8);
+    let ndp_mc = (IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0)), 16u8);
+    let ndp_rules: Vec<_> = rules.iter().filter_map(|r| match r.kind { WfpRuleKind::AllowIcmpv6Ndp { icmp_type, remote_cidr, .. } => Some((icmp_type, remote_cidr)), _ => None }).collect();
+    assert_eq!(ndp_rules.len(), 10);
+    assert!(ndp_rules.iter().all(|(t, c)| matches!(t, 133..=136) && (*c == Some(ndp_ll) || *c == Some(ndp_mc))));
     // Verify DNS/DoT/DoQ (53 & 853, UDP+TCP, V4+V6) weight 9 strictly outranks LAN weight 6
     let dns_rules: Vec<_> = rules.iter().filter(|r| matches!(r.kind, WfpRuleKind::BlockDnsLeak { .. })).collect();
     let lan_rules: Vec<_> = rules.iter().filter(|r| r.weight == 6 && r.action == WfpAction::Permit).collect();
@@ -45,7 +52,7 @@ fn wfp_strict_vpn_ruleset_priorities_ndp_dhcp_dns_and_validation() {
 
     // Reject zero LUID, invalid CIDR, weight > 15, and ICMPv6 Redirect (137)
     assert!(matches!(WfpRuleSpec::allow_tun_luid(0, WfpIpVersion::V4).validate(), Err(OsNetError::InvalidInput(_))));
-    let bad_ndp = WfpRuleSpec { name: "bad-ndp".into(), weight: 13, action: WfpAction::Permit, kind: WfpRuleKind::AllowIcmpv6Ndp { icmp_type: 137, direction: WfpDirection::Inbound } };
+    let bad_ndp = WfpRuleSpec { name: "bad-ndp".into(), weight: 13, action: WfpAction::Permit, kind: WfpRuleKind::AllowIcmpv6Ndp { icmp_type: 137, direction: WfpDirection::Inbound, remote_cidr: Some(ndp_ll) } };
     assert!(matches!(bad_ndp.validate(), Err(OsNetError::InvalidInput(_))));
     let bad_weight = WfpRuleSpec { name: "bad-w".into(), weight: 16, action: WfpAction::Block, kind: WfpRuleKind::BlockAllEgress { ip_version: WfpIpVersion::V4, direction: WfpDirection::Outbound } };
     assert!(matches!(bad_weight.validate(), Err(OsNetError::InvalidInput(_))));
@@ -99,10 +106,9 @@ fn killswitch_dry_run_arm_rearm_fail_closed_and_disarm_lifecycle() {
 
 #[test]
 fn proxy_guard_dry_run_snapshot_restore_and_validation() {
-    assert!(ProxyPlan::for_http_proxy("", "").is_err());
-    assert!(ProxyPlan::for_http_proxy("127.0.0.1", "").is_err());
-    assert!(ProxyPlan::for_http_proxy("127.0.0.1:0", "").is_err());
-    assert!(ProxyPlan::for_http_proxy("127.0.0.1:8080\r\n", "").is_err());
+    for bad in ["", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:8080\r\n", "::1:8080", "[::1:8080", "127.0.0.1]:8080", "127.0.0.1:80\"80", "a<b>:80", "a\\b:80", "a?b:80", "a#b:80", "a,b:80"] {
+        assert!(ProxyPlan::for_http_proxy(bad, "").is_err(), "expected err for {bad}");
+    }
 
     let initial = ProxySnapshot::http_proxy("10.0.0.2:3128", "corp.local");
     let mut guard = ProxyGuard::new_dry_run(initial.clone());

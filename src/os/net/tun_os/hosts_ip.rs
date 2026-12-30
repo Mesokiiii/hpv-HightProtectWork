@@ -44,6 +44,12 @@ pub fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     let is_link_local = (s[0] & 0xFFC0) == 0xFE80;
     let is_site_local = (s[0] & 0xFFC0) == 0xFEC0;
     let is_v4_compat = s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0;
+    let is_nat64_wkp = s[0] == 0x0064 && s[1] == 0xFF9B && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0;
+    let is_nat64_local = s[0] == 0x0064 && s[1] == 0xFF9B && s[2] == 0x0001;
+    let is_discard = s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0;
+    let is_teredo = s[0] == 0x2001 && s[1] == 0x0000;
+    let is_orchid = s[0] == 0x2001 && matches!(s[1] & 0xFFF0, 0x0010 | 0x0020);
+    let is_6to4 = s[0] == 0x2002;
 
     !ip.is_unspecified()
         && !ip.is_loopback()
@@ -52,6 +58,12 @@ pub fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         && !is_link_local
         && !is_site_local
         && !is_v4_compat
+        && !is_nat64_wkp
+        && !is_nat64_local
+        && !is_discard
+        && !is_teredo
+        && !is_orchid
+        && !is_6to4
 }
 
 /// Returns `true` when `ip` is globally routable (IPv4 or IPv6).

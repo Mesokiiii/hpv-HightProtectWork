@@ -8,55 +8,45 @@ use crate::ipc::IpcError;
 /// Suffix appended by the Linux kernel to `/proc/<pid>/exe` for unlinked binaries.
 pub const DELETED_EXE_SUFFIX: &str = " (deleted)";
 
-/// Reads `/proc/<pid>/exe`, rejecting `(deleted)` or non-absolute paths immediately.
-/// Returns `Ok(None)` if `/proc/<pid>/exe` is unreadable (enforced later by `require_exe_match`).
+/// Reads `/proc/<pid>/exe`, rejecting `(deleted)`, non-absolute paths, and read errors.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_proc_exe(pid: u32) -> Result<Option<PathBuf>, IpcError> {
     let link = format!("/proc/{pid}/exe");
-    match std::fs::read_link(&link) {
-        Ok(target) => {
-            let s = target.to_str().ok_or_else(|| {
-                IpcError::PeerRejected(format!("{link} target is not valid UTF-8"))
-            })?;
-            if s.ends_with(DELETED_EXE_SUFFIX) {
-                return Err(IpcError::PeerRejected(format!(
-                    "peer pid {pid} runs deleted binary '{s}'"
-                )));
-            }
-            if !s.starts_with('/') {
-                return Err(IpcError::PeerRejected(format!(
-                    "peer pid {pid} exe '{s}' is not absolute"
-                )));
-            }
-            Ok(Some(target))
-        }
-        Err(_) => Ok(None),
+    let target = std::fs::read_link(&link).map_err(|e| {
+        IpcError::PeerRejected(format!("failed to read {link}: {e}"))
+    })?;
+    let s = target.to_str().ok_or_else(|| {
+        IpcError::PeerRejected(format!("{link} target is not valid UTF-8"))
+    })?;
+    if s.ends_with(DELETED_EXE_SUFFIX) {
+        return Err(IpcError::PeerRejected(format!(
+            "peer pid {pid} runs deleted binary '{s}'"
+        )));
     }
+    if !s.starts_with('/') {
+        return Err(IpcError::PeerRejected(format!(
+            "peer pid {pid} exe '{s}' is not absolute"
+        )));
+    }
+    Ok(Some(target))
 }
 
-/// Validates `path`, canonicalizing existing filesystem entries (blocking symlink escapes)
-/// while keeping lexical verification available for synthetic cross-platform tests.
+/// Validates and canonicalizes an existing path, failing closed on `NotFound` and symlink escapes.
 pub(crate) fn resolve_path(path: &Path) -> Result<String, IpcError> {
     let raw = path
         .to_str()
         .ok_or_else(|| IpcError::PeerRejected("non-UTF-8 path rejected".into()))?;
-    let lexical = normalize_path_str(raw)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            let canon = std::fs::canonicalize(path).map_err(|e| {
-                IpcError::PeerRejected(format!("canonicalize '{}' failed: {e}", path.display()))
-            })?;
-            let s = canon
-                .to_str()
-                .ok_or_else(|| IpcError::PeerRejected("non-UTF-8 canonical path".into()))?;
-            normalize_path_str(s)
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(lexical),
-        Err(e) => Err(IpcError::PeerRejected(format!(
-            "metadata check failed for '{}': {e}",
-            path.display()
-        ))),
-    }
+    let _ = normalize_path_str(raw)?;
+    let _ = std::fs::symlink_metadata(path).map_err(|e| {
+        IpcError::PeerRejected(format!("metadata check failed for '{}': {e}", path.display()))
+    })?;
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        IpcError::PeerRejected(format!("canonicalize '{}' failed: {e}", path.display()))
+    })?;
+    let s = canon
+        .to_str()
+        .ok_or_else(|| IpcError::PeerRejected("non-UTF-8 canonical path".into()))?;
+    normalize_path_str(s)
 }
 
 fn normalize_path_str(raw: &str) -> Result<String, IpcError> {
@@ -118,17 +108,29 @@ pub(crate) fn resolve_exact_siblings(dir: &Path, names: &[&str]) -> Result<Vec<P
         } else {
             format!("{base}/{name}")
         };
-        let resolved = resolve_path(Path::new(&joined))?;
+        let joined_path = PathBuf::from(&joined);
+        if let Err(e) = std::fs::symlink_metadata(&joined_path) {
+            if e.kind() == ErrorKind::NotFound {
+                continue;
+            }
+            return Err(IpcError::PeerRejected(format!(
+                "metadata check failed for '{}': {e}", joined_path.display()
+            )));
+        }
+        let resolved = resolve_path(&joined_path)?;
         out.push(PathBuf::from(resolved));
+    }
+    if out.is_empty() {
+        return Err(IpcError::PeerRejected("no existing peer binaries in allowlist".into()));
     }
     Ok(out)
 }
 
-/// Returns `true` iff `norm_exe` exactly matches one canonical path in `allowed_exes`.
+/// Returns `true` iff `norm_exe` exactly matches one existing canonical path in `allowed_exes`.
 pub(crate) fn path_matches_exact(norm_exe: &str, allowed_exes: &[PathBuf]) -> Result<bool, IpcError> {
     for allowed in allowed_exes {
-        if norm_exe == resolve_path(allowed)? {
-            return Ok(true);
+        if let Ok(canon) = resolve_path(allowed) {
+            if norm_exe == canon { return Ok(true); }
         }
     }
     Ok(false)

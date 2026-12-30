@@ -13,17 +13,29 @@ pub(crate) const fn ascii_lower(b: u8) -> u8 {
 }
 
 /// Extracts the filename after the last `\` or `/` without allocating.
+/// On Windows, also strips NTFS alternate data stream (`:`) suffixes and trailing `.`/spaces.
 #[inline]
 pub(crate) fn extract_basename(raw: &str) -> &[u8] {
     let b = raw.trim().as_bytes();
     let mut i = b.len();
+    let mut name = b;
     while i > 0 {
         i -= 1;
         if b[i] == b'\\' || b[i] == b'/' {
-            return &b[i + 1..];
+            name = &b[i + 1..];
+            break;
         }
     }
-    b
+    #[cfg(windows)]
+    {
+        if let Some(colon) = name.iter().position(|&c| c == b':') {
+            name = &name[..colon];
+        }
+        while let Some(&last) = name.last() {
+            if last == b'.' || last == b' ' { name = &name[..name.len() - 1]; } else { break; }
+        }
+    }
+    name
 }
 
 /// Computes 64-bit FNV-1a over ASCII-lowercased bytes.

@@ -4,9 +4,9 @@
 !macro NSIS_HOOK_POSTINSTALL
   ; Best-effort cleanup of any legacy broken SCM service left over from v0.1.0.
   ; hpwd.exe runs as a user-launched daemon (with on-demand UAC for TUN/WFP), not an SCM service.
-  nsExec::ExecToLog 'sc.exe stop new_hpw_daemon'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop new_hpw_daemon'
   Sleep 300
-  nsExec::ExecToLog 'sc.exe delete new_hpw_daemon'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete new_hpw_daemon'
   Sleep 200
 
   ; De-elevated launch of hpw-tray.exe via interactive Explorer shell token.
@@ -17,18 +17,18 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; Gracefully terminate ephemeral UI and native tray launcher first.
-  nsExec::ExecToLog 'taskkill.exe /F /IM hpw-ui.exe'
-  nsExec::ExecToLog 'taskkill.exe /F /IM hpw-tray.exe'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM hpw-ui.exe'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM hpw-tray.exe'
 
   ; Stop any legacy SCM service and background daemon before healing network state.
-  nsExec::ExecToLog 'sc.exe stop new_hpw_daemon'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop new_hpw_daemon'
   Sleep 500
-  nsExec::ExecToLog 'taskkill.exe /F /IM hpwd.exe'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM hpwd.exe'
 
   ; Mandatory network self-heal: restores WinINET proxy, WFP filters, routes, DNS.
   IfFileExists "$INSTDIR\new_hpw.exe" 0 +2
     nsExec::ExecToLog '"$INSTDIR\new_hpw.exe" --net-heal'
 
   ; Best-effort removal of any legacy v0.1.0 daemon Windows Service.
-  nsExec::ExecToLog 'sc.exe delete new_hpw_daemon'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete new_hpw_daemon'
 !macroend

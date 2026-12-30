@@ -7,10 +7,11 @@ Thank you for your interest in contributing to **HPW**! Contributions are warmly
 Before opening a Pull Request, please keep these strict project rules in mind:
 
 1. **Zero External Dependencies in the Core Crate:** The root `Cargo.toml` MUST keep `[dependencies]` completely empty (`std` + raw OS FFI only). The Tauri v2 frontend (`ui/hpw-ui/src-tauri`) lives in its own isolated `[workspace]`.
-2. **Modular 150-Line Limit:** Every `.rs` source file in `src/` and `ui/hpw-ui/src-tauri/src/` should stay **≤ 150 lines**. Decompose complex logic into cohesive submodules (`mod.rs` + focused sibling files).
+2. **Modular 150-Line Limit (CI Enforced):** Every `.rs` source file in `src/` and `ui/hpw-ui/src-tauri/src/` MUST stay **<= 150 lines** (enforced as a hard failure in CI). Decompose complex logic into cohesive submodules (`mod.rs` + focused sibling files).
 3. **Zero Compiler Warnings:** All code must compile cleanly under `RUSTFLAGS="-D warnings"`.
-4. **Full Unit Test Suite Passing:** Run `cargo test --lib` before submitting.
+4. **Full Unit Test Suite Passing:** Run `cargo test --lib` (and `cargo test --manifest-path ui/hpw-ui/src-tauri/Cargo.toml` plus `clippy` on Windows) before submitting.
 5. **Client Shell Positioning:** HPW is strictly a client shell — do not bundle servers, hardcoded subscriptions, or proprietary credentials.
+6. **Accurate Security & Signing Claims:** Note that Tier A (`crypt1`) provides obfuscation + Ed25519 authenticity only (Tier B provides PQ encryption), active client transport is Xray-core (`VLESS`/`VMess`/`Trojan`/`SS`; `PqNative`/`WireGuard`/`Hysteria2` launch is planned), `--serve` is an experimental PQ handshake/echo daemon, and `WOTS+` release signing must be done offline (never from an immutable CI secret).
 
 ## Local Development Workflow
 

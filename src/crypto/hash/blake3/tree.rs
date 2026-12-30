@@ -3,7 +3,7 @@
 use crate::lowlevel::memory::zeroize::Zeroize;
 
 use super::compress::{
-    compress, first_8_words, words_from_le_bytes_64, BLOCK_LEN, CHUNK_END, CHUNK_START,
+    compress, first_8_words, words_from_le_bytes_64, BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START,
 };
 pub use super::output::{parent_cv, parent_output, Output};
 
@@ -98,11 +98,13 @@ impl ChunkState {
 
     /// Absorbs bytes belonging to this leaf chunk (caller bounds to `CHUNK_LEN`).
     pub fn update(&mut self, mut input: &[u8]) {
+        assert!(self.len().checked_add(input.len()).is_some_and(|n| n <= CHUNK_LEN), "ChunkState overflow");
         while !input.is_empty() {
             if self.block_len as usize == BLOCK_LEN {
-                let blk = self.block;
+                let mut blk = self.block;
                 self.compress_full_block(&blk);
-                self.block = [0u8; BLOCK_LEN];
+                blk.zeroize();
+                self.block.zeroize();
                 self.block_len = 0;
             }
             while self.block_len == 0 && input.len() > BLOCK_LEN {
@@ -121,9 +123,7 @@ impl ChunkState {
     /// Returns the finalized 8-word chaining value for this non-root leaf chunk.
     #[inline]
     pub(crate) fn chaining_value(&self) -> [u32; 8] {
-        if self.blocks_compressed == 16 {
-            return self.chaining_value;
-        }
+        if self.blocks_compressed == 16 && self.block_len == 0 { return self.chaining_value; }
         self.output().chaining_value()
     }
 

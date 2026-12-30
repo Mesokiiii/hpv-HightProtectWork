@@ -1,8 +1,8 @@
-//! Pure-Rust HTTP/1.1 response header/body splitter and chunked transfer decoder.
+//! Pure-Rust HTTP/1.1 response header/body splitter and strict framing validator.
 
-use crate::lowlevel::bits::find_byte_swar;
 use crate::protocol::error::ProtocolError;
 use crate::protocol::sub::headers::SubscriptionMeta;
+use crate::protocol::sub::http_chunked::decode_chunked_body;
 use crate::protocol::uri::ascii_eq_ignore_case;
 
 /// Parsed HTTP/1.1 subscription response.
@@ -14,28 +14,55 @@ pub struct HttpResponseParts {
     pub body: Vec<u8>,
 }
 
-/// Splits raw HTTP/1.1 response bytes into status code, headers, `SubscriptionMeta`,
-/// and decoded body (transparently decoding `Transfer-Encoding: chunked`).
+/// Splits raw HTTP/1.1 response bytes (skipping `1xx` interim blocks) into status code,
+/// headers, `SubscriptionMeta`, and decoded body with strict framing checks.
 pub fn parse_http_response(raw: &[u8]) -> Result<HttpResponseParts, ProtocolError> {
-    let (head_bytes, body_bytes) = split_header_body(raw)?;
-    let head_str =
-        core::str::from_utf8(head_bytes).map_err(|_| ProtocolError::InvalidHttp("non-UTF8 head"))?;
+    let mut rest = raw;
+    loop {
+        let (head_bytes, body_bytes) = split_header_body(rest)?;
+        let head_str = core::str::from_utf8(head_bytes)
+            .map_err(|_| ProtocolError::InvalidHttp("non-UTF8 head"))?;
 
-    let mut lines = head_str.split('\n');
-    let status_line = lines
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or(ProtocolError::InvalidHttp("missing status line"))?;
-    let status_code = parse_status_code(status_line)?;
+        let mut lines = head_str.split('\n');
+        let status_line = lines
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(ProtocolError::InvalidHttp("missing status line"))?;
+        let status_code = parse_status_code(status_line)?;
+        if (100..200).contains(&status_code) {
+            rest = body_bytes;
+            continue;
+        }
 
+        let (headers, meta, is_chunked, content_length) = parse_headers(lines)?;
+        let body = if is_chunked {
+            decode_chunked_body(body_bytes)?
+        } else if let Some(cl) = content_length {
+            if body_bytes.len() < cl {
+                return Err(ProtocolError::InvalidHttp("truncated HTTP body"));
+            }
+            body_bytes[..cl].to_vec()
+        } else {
+            body_bytes.to_vec()
+        };
+
+        return Ok(HttpResponseParts { status_code, headers, meta, body });
+    }
+}
+
+type ParsedHeaders = (Vec<(String, String)>, SubscriptionMeta, bool, Option<usize>);
+
+fn parse_headers<'a>(lines: impl Iterator<Item = &'a str>) -> Result<ParsedHeaders, ProtocolError> {
     let mut headers = Vec::new();
     let mut meta = SubscriptionMeta::default();
     let mut is_chunked = false;
+    let mut has_te = false;
+    let mut content_length: Option<usize> = None;
 
     for raw_line in lines {
-        let line = raw_line.trim();
-        if line.is_empty() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
             continue;
         }
         let Some(colon) = line.find(':') else {
@@ -43,37 +70,41 @@ pub fn parse_http_response(raw: &[u8]) -> Result<HttpResponseParts, ProtocolErro
         };
         let key = line[..colon].trim();
         let val = line[colon + 1..].trim();
-        if ascii_eq_ignore_case(key, "transfer-encoding")
-            && val.to_ascii_lowercase().contains("chunked")
-        {
+        if ascii_eq_ignore_case(key, "transfer-encoding") {
+            let tokens: Vec<&str> = val.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+            if has_te || tokens.len() != 1 || !ascii_eq_ignore_case(tokens[0], "chunked") {
+                return Err(ProtocolError::InvalidHttp("unsupported Transfer-Encoding"));
+            }
+            has_te = true;
             is_chunked = true;
+        } else if ascii_eq_ignore_case(key, "content-length") {
+            let cl = parse_strict_usize(val)?;
+            if let Some(prev) = content_length {
+                if prev != cl {
+                    return Err(ProtocolError::InvalidHttp("conflicting Content-Length headers"));
+                }
+            }
+            content_length = Some(cl);
         }
         meta.apply_header(key, val);
         headers.push((key.to_owned(), val.to_owned()));
     }
-
-    let body = if is_chunked {
-        decode_chunked_body(body_bytes)?
-    } else {
-        body_bytes.to_vec()
-    };
-
-    Ok(HttpResponseParts {
-        status_code,
-        headers,
-        meta,
-        body,
-    })
+    if has_te && content_length.is_some() {
+        return Err(ProtocolError::InvalidHttp("conflicting Transfer-Encoding and Content-Length"));
+    }
+    Ok((headers, meta, is_chunked, content_length))
 }
 
 fn split_header_body(raw: &[u8]) -> Result<(&[u8], &[u8]), ProtocolError> {
-    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-        return Ok((&raw[..pos], &raw[pos + 4..]));
-    }
-    if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
-        return Ok((&raw[..pos], &raw[pos + 2..]));
-    }
-    Err(ProtocolError::InvalidHttp("missing header/body separator"))
+    let crlf = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, 4));
+    let lf = raw.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
+    let (pos, len) = match (crlf, lf) {
+        (Some(a), Some(b)) if a.0 <= b.0 => a,
+        (Some(_), Some(b)) => b,
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(ProtocolError::InvalidHttp("missing header/body separator")),
+    };
+    Ok((&raw[..pos], &raw[pos + len..]))
 }
 
 fn parse_status_code(status_line: &str) -> Result<u16, ProtocolError> {
@@ -87,45 +118,23 @@ fn parse_status_code(status_line: &str) -> Result<u16, ProtocolError> {
     let code_str = parts
         .next()
         .ok_or(ProtocolError::InvalidHttp("missing HTTP status code"))?;
-    code_str
+    if code_str.len() != 3 || !code_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProtocolError::InvalidHttp("invalid HTTP status code"));
+    }
+    let code = code_str
         .parse::<u16>()
-        .map_err(|_| ProtocolError::InvalidHttp("non-numeric status code"))
+        .map_err(|_| ProtocolError::InvalidHttp("non-numeric status code"))?;
+    if !(100..=599).contains(&code) {
+        return Err(ProtocolError::InvalidHttp("HTTP status code out of range"));
+    }
+    Ok(code)
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, ProtocolError> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut pos = 0usize;
-
-    while pos < raw.len() {
-        let Some(rel_nl) = find_byte_swar(&raw[pos..], b'\n') else {
-            return Err(ProtocolError::InvalidHttp("truncated chunk header"));
-        };
-        let line_bytes = &raw[pos..pos + rel_nl];
-        let line_str = core::str::from_utf8(line_bytes)
-            .map_err(|_| ProtocolError::InvalidHttp("invalid chunk size"))?
-            .trim();
-        let hex_part = line_str.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex_part, 16)
-            .map_err(|_| ProtocolError::InvalidHttp("invalid hex chunk size"))?;
-        pos += rel_nl + 1;
-
-        if chunk_len == 0 {
-            return Ok(out);
-        }
-        let end = pos
-            .checked_add(chunk_len)
-            .ok_or(ProtocolError::InvalidHttp("chunk size overflow"))?;
-        if end > raw.len() {
-            return Err(ProtocolError::InvalidHttp("truncated chunk payload"));
-        }
-        out.extend_from_slice(&raw[pos..end]);
-        pos = end;
-        if raw.get(pos) == Some(&b'\r') {
-            pos += 1;
-        }
-        if raw.get(pos) == Some(&b'\n') {
-            pos += 1;
-        }
+#[inline]
+fn parse_strict_usize(val: &str) -> Result<usize, ProtocolError> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProtocolError::InvalidHttp("invalid Content-Length"));
     }
-    Ok(out)
+    val.parse::<usize>()
+        .map_err(|_| ProtocolError::InvalidHttp("Content-Length overflow"))
 }

@@ -1,8 +1,8 @@
 //! Binary serialization codec for `ServerProfile` WAL records.
 
 use crate::protocol::{ProxyKind, ServerProfile};
-use crate::storage::format::codec::{put_str, put_u16, put_u32};
-use crate::storage::format::reader::Reader;
+use crate::storage::format::codec::{put_u16, put_u32, try_put_str};
+use crate::storage::format::reader::{Reader, MAX_FIELD_LEN};
 use crate::storage::StorageError;
 
 const PROFILE_SCHEMA_V1: u8 = 1;
@@ -17,23 +17,16 @@ pub fn encode_profile(p: &ServerProfile) -> Result<Vec<u8>, StorageError> {
     out.push(PROFILE_SCHEMA_V1);
     out.push(kind_to_u8(p.kind));
     put_u16(&mut out, p.port);
-    put_str(&mut out, &p.id);
-    put_str(&mut out, &p.name);
-    put_str(&mut out, &p.host);
-    put_str(&mut out, &p.uuid_or_user);
-    put_str(&mut out, &p.secret);
-    put_str(&mut out, &p.sni);
-    put_str(&mut out, &p.pbk);
-    put_str(&mut out, &p.sid);
-    put_str(&mut out, &p.fp);
-    put_str(&mut out, &p.network);
-    put_str(&mut out, &p.security);
-    put_str(&mut out, &p.path);
-    put_str(&mut out, &p.alpn);
+    for s in [
+        &p.id, &p.name, &p.host, &p.uuid_or_user, &p.secret, &p.sni, &p.pbk,
+        &p.sid, &p.fp, &p.network, &p.security, &p.path, &p.alpn,
+    ] {
+        try_put_str(&mut out, s, MAX_FIELD_LEN)?;
+    }
     put_u32(&mut out, p.extra_params.len() as u32);
     for (k, v) in &p.extra_params {
-        put_str(&mut out, k);
-        put_str(&mut out, v);
+        try_put_str(&mut out, k, MAX_FIELD_LEN)?;
+        try_put_str(&mut out, v, MAX_FIELD_LEN)?;
     }
     Ok(out)
 }

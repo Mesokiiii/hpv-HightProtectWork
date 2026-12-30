@@ -82,6 +82,7 @@ fn test_parse_rejects_invalid_and_conflicting_args() {
     assert!(parse_args(["--key-dir="]).is_err());
     assert!(parse_args(["--toggle", "--net-heal"]).is_err());
     assert!(parse_args(["--toggle", "--deep-link", "newhpw://x"]).is_err());
+    assert!(parse_args(["--open-ui", "--deep-link", "-evil"]).is_err());
     assert!(parse_args(["--unknown-flag"]).is_err());
 }
 

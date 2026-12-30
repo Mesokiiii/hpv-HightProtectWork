@@ -47,9 +47,15 @@ pub fn validate_https_url<'a>(
         return Err(UpdateError::DisallowedUrl("host is not in trust anchor allowlist"));
     }
 
-    let path_only = path_and_query.split('?').next().unwrap_or(path_and_query);
-    if path_only.len() <= 1 || has_encoded_traversal(path_only) {
+    let (path_only, query_opt) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    if path_only.len() <= 1 || has_bad_percent(path_only, true) {
         return Err(UpdateError::DisallowedUrl("encoded traversal or empty path rejected"));
+    }
+    if query_opt.is_some_and(|q| has_bad_percent(q, false)) {
+        return Err(UpdateError::DisallowedUrl("invalid or control percent-escape in query"));
     }
     for seg in path_only[1..].split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
@@ -62,13 +68,10 @@ pub fn validate_https_url<'a>(
 
 fn split_authority(authority: &str) -> Result<(&str, u16), UpdateError> {
     if let Some((host, port_str)) = authority.split_once(':') {
-        let port = port_str
-            .parse::<u16>()
-            .map_err(|_| UpdateError::DisallowedUrl("invalid HTTPS port"))?;
-        if port != 443 {
+        if port_str != "443" {
             return Err(UpdateError::DisallowedUrl("only HTTPS port 443 is permitted"));
         }
-        Ok((host, port))
+        Ok((host, 443))
     } else {
         Ok((authority, 443))
     }
@@ -91,21 +94,18 @@ fn is_valid_dns_host(host: &str) -> bool {
     true
 }
 
-fn has_encoded_traversal(s: &str) -> bool {
+fn has_bad_percent(s: &str, block_path_chars: bool) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return true;
-            }
+            if i + 2 >= bytes.len() { return true; }
             let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) else {
                 return true;
             };
-            let decoded = (hi << 4) | lo;
-            if decoded < 0x20 || matches!(decoded, b'.' | b'/' | b'\\' | b'@' | b'#') {
-                return true;
-            }
+            let d = (hi << 4) | lo;
+            let bad_path = block_path_chars && matches!(d, b'.' | b'/' | b'\\' | b'@' | b'#');
+            if d < 0x20 || d == 0x7f || bad_path { return true; }
             i += 3;
         } else {
             i += 1;

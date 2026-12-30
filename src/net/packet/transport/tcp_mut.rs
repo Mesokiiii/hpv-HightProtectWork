@@ -107,6 +107,7 @@ impl<'a> TcpSegmentMut<'a> {
     /// Recomputes and writes the full TCP checksum over the IPv4 pseudo-header.
     #[inline]
     pub fn recompute_ipv4_checksum(&mut self, src_ip: [u8; 4], dst_ip: [u8; 4]) {
+        debug_assert!(self.0.len() <= u16::MAX as usize);
         self.0[16] = 0;
         self.0[17] = 0;
         let pseudo = ipv4_pseudo_checksum(src_ip, dst_ip, 6, self.0.len() as u16);

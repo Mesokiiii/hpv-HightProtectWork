@@ -8,6 +8,8 @@ pub mod resilience;
 pub mod service;
 pub mod tun_os;
 pub mod wfp;
+#[cfg(windows)]
+pub(crate) mod win_sys32;
 
 #[cfg(test)]
 mod tests;

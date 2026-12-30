@@ -6,14 +6,9 @@ use crate::storage::config_gen::xray_raw_parts::{clean_str, is_clean_text, push_
 /// Priority-0 immutable direct CIDRs preventing proxy/tunnel capture of loopback,
 /// unspecified, link-local/IMDS, multicast, and broadcast traffic.
 pub(crate) const P0_SAFETY_CIDRS: &[&str] = &[
-    "0.0.0.0/8",
-    "127.0.0.0/8",
-    "169.254.0.0/16",
-    "::1/128",
-    "fe80::/10",
-    "ff00::/8",
-    "224.0.0.0/4",
-    "255.255.255.255/32",
+    "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+    "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fe80::/10", "ff00::/8",
+    "224.0.0.0/4", "255.255.255.255/32",
 ];
 
 /// Case-insensitive field lookup on a JSON object entry slice.
@@ -89,7 +84,7 @@ mod tests {
 
         let p0 = build_p0_safety_floor_rule();
         assert_eq!(p0.get("outboundTag").and_then(J::as_str), Some("direct"));
-        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(8));
+        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(14));
 
         let fr = parse_json(r#"{"Redirect":"127.0.0.1:22","fragment":{"packets":"tlshello"}}"#).unwrap();
         let cleaned = strip_freedom_redirect(&fr).expect("keep fragment");
@@ -140,5 +135,6 @@ mod tests {
         assert!(pos("first.proxy") < pos("second.block"), "user rule order must be preserved");
         assert!(pos("149.154.160.0/20") < pos("geosite:category-ru"), "Telegram Guard must precede geoip:ru");
         assert!(pos("domain:t.me") < pos("geoip:ru"), "Telegram domains must precede geoip:ru");
+        assert!(json.contains("\"ip\":[\"::/0\"],\"outboundTag\":\"block\""), "ipv6=false must block ::/0");
     }
 }

@@ -3,15 +3,16 @@
 //! Zero-copy, zero-allocation hot path:
 //! - Reuses precomputed `keys.aes_gcm` (zero per-packet key schedule or GHASH `H` expansion).
 //! - Seals directly in-place inside `out` with zero scratch buffer and zero extra copies.
-//! - Opens via `chacha::aead::open_split` (verifying outer Poly1305 directly over `frame`
-//!   before writing `out`), then verifies & decrypts inner AES-256-GCM in-place on `out`.
+//! - Open routines live in [`super::open`] and verify outer Poly1305 before inner AES-256-GCM.
 
 use crate::crypto::envelope::cascade::header::{WireHeader, WIRE_HEADER_LEN};
 use crate::crypto::envelope::cascade::nonce::{check_seq_limit, derive_both_nonces};
-use crate::crypto::envelope::cascade::wipe::fast_zeroize;
 use crate::crypto::envelope::combiner::session_keys::DirectionalKeys;
 use crate::crypto::envelope::EnvelopeError;
 use crate::crypto::symmetric::chacha::aead as chacha_aead;
+
+pub(crate) use super::open::{build_inner_aad, open_decoded, open_inner, open_outer_split};
+pub use super::open::open_into;
 
 /// Authentication tag size of inner AES-256-GCM (128 bits).
 pub const INNER_TAG_LEN: usize = 16;
@@ -19,14 +20,6 @@ pub const INNER_TAG_LEN: usize = 16;
 pub const OUTER_TAG_LEN: usize = 16;
 /// Total wire overhead: `16 B header + 16 B inner tag + 16 B outer tag = 48 B`.
 pub const CASCADE_OVERHEAD: usize = WIRE_HEADER_LEN + INNER_TAG_LEN + OUTER_TAG_LEN;
-
-#[inline(always)]
-fn build_inner_aad(hdr: &[u8; WIRE_HEADER_LEN], epoch: u64) -> [u8; 24] {
-    let mut aad = [0u8; 24];
-    aad[..16].copy_from_slice(hdr);
-    aad[16..24].copy_from_slice(&epoch.to_le_bytes());
-    aad
-}
 
 /// Seals plaintext already staged in `out[WIRE_HEADER_LEN..WIRE_HEADER_LEN + pt_len]`
 /// completely in-place with zero scratch buffers and zero redundant copies.
@@ -82,64 +75,4 @@ pub fn seal_into(
 
     out[WIRE_HEADER_LEN..WIRE_HEADER_LEN + plaintext.len()].copy_from_slice(plaintext);
     seal_in_place_framed(keys, header, plaintext.len(), out)
-}
-
-/// Opens an already-decoded cascaded AEAD frame into `out` with zero scratch buffer
-/// and zero heap allocation for arbitrary frame sizes.
-#[inline]
-pub(crate) fn open_decoded(
-    keys: &DirectionalKeys,
-    header: WireHeader,
-    frame: &[u8],
-    out: &mut [u8],
-) -> Result<(WireHeader, usize), EnvelopeError> {
-    if frame.len() < CASCADE_OVERHEAD {
-        return Err(EnvelopeError::BufferTooSmall);
-    }
-    if header.epoch_low != keys.epoch as u32 {
-        return Err(EnvelopeError::EpochMismatch);
-    }
-    let pt_len = frame.len() - CASCADE_OVERHEAD;
-    if out.len() < pt_len {
-        return Err(EnvelopeError::BufferTooSmall);
-    }
-    let (spn_nonce, arx_nonce) = derive_both_nonces(keys.nonce_salt.as_bytes(), keys.epoch, header.seq)?;
-
-    let hdr_bytes: &[u8; WIRE_HEADER_LEN] = frame[..WIRE_HEADER_LEN].try_into().unwrap();
-    let outer_end = frame.len() - OUTER_TAG_LEN;
-    let outer_ct = &frame[WIRE_HEADER_LEN..outer_end];
-    let outer_tag: &[u8; OUTER_TAG_LEN] = frame[outer_end..].try_into().unwrap();
-
-    let mut inner_tag = [0u8; INNER_TAG_LEN];
-    let outer_res = chacha_aead::open_split(
-        keys.arx_key.as_bytes(), &arx_nonce, hdr_bytes, outer_ct, outer_tag,
-        &mut out[..pt_len], &mut inner_tag,
-    );
-    if outer_res.is_err() {
-        return Err(EnvelopeError::OuterAuthFailed);
-    }
-
-    let inner_aad = build_inner_aad(hdr_bytes, keys.epoch);
-    if keys.aes_gcm.open_in_place(&spn_nonce, &inner_aad, &mut out[..pt_len], &inner_tag).is_err() {
-        fast_zeroize(&mut inner_tag);
-        fast_zeroize(&mut out[..pt_len]);
-        return Err(EnvelopeError::InnerAuthFailed);
-    }
-
-    fast_zeroize(&mut inner_tag);
-    Ok((header, pt_len))
-}
-
-/// Opens a cascaded AEAD frame into `out`, verifying outer tag first, then inner tag.
-/// Zero heap allocation and zero scratch buffer copies for any frame size.
-pub fn open_into(
-    keys: &DirectionalKeys,
-    frame: &[u8],
-    out: &mut [u8],
-) -> Result<(WireHeader, usize), EnvelopeError> {
-    if frame.len() < CASCADE_OVERHEAD {
-        return Err(EnvelopeError::BufferTooSmall);
-    }
-    let header = WireHeader::decode(&frame[..WIRE_HEADER_LEN])?;
-    open_decoded(keys, header, frame, out)
 }

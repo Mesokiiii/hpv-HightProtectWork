@@ -1,10 +1,8 @@
-//! Binary asset magic checks (PNG/WebP/WOFF2)
-//! and dispatch to the strict single-pass SVG XSS/XXE/SSRF sanitizer.
+//! Asset type dispatch to CSS, strict PNG/WebP/WOFF2 validators, and SVG sandbox.
 
+use super::bin_validate::{validate_png, validate_webp, validate_woff2};
 use super::quota::{ThemeError, MAX_ASSET_BYTES, MAX_CSS_BYTES};
 use super::svg_sandbox::validate_svg;
-
-const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1A\n";
 
 /// Supported static theme content types served from the isolated sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +28,7 @@ impl AssetKind {
     }
 }
 
-/// Validates asset bytes against hard size quotas, binary magic headers, or SVG XSS/XXE rules.
+/// Validates asset bytes against hard size quotas, binary format parsers, or SVG XSS/XXE rules.
 pub fn validate_asset_bytes(kind: AssetKind, bytes: &[u8]) -> Result<(), ThemeError> {
     if bytes.is_empty() {
         return Err(ThemeError::UnsafeAsset("empty asset payload".into()));
@@ -51,32 +49,6 @@ pub fn validate_asset_bytes(kind: AssetKind, bytes: &[u8]) -> Result<(), ThemeEr
 fn validate_css_bytes_basic(bytes: &[u8]) -> Result<(), ThemeError> {
     if bytes.contains(&0) || core::str::from_utf8(bytes).is_err() {
         return Err(ThemeError::UnsafeCss("invalid utf-8 or NUL byte".into()));
-    }
-    Ok(())
-}
-
-fn validate_png(bytes: &[u8]) -> Result<(), ThemeError> {
-    if bytes.len() < 12 || &bytes[..8] != PNG_MAGIC {
-        return Err(ThemeError::UnsafeAsset("invalid PNG signature".into()));
-    }
-    let tail_iend = bytes.ends_with(b"IEND")
-        || (bytes.len() >= 16 && &bytes[bytes.len() - 8..bytes.len() - 4] == b"IEND");
-    if !tail_iend {
-        return Err(ThemeError::UnsafeAsset("missing trailing PNG IEND chunk".into()));
-    }
-    Ok(())
-}
-
-fn validate_webp(bytes: &[u8]) -> Result<(), ThemeError> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
-        return Err(ThemeError::UnsafeAsset("invalid RIFF/WEBP header".into()));
-    }
-    Ok(())
-}
-
-fn validate_woff2(bytes: &[u8]) -> Result<(), ThemeError> {
-    if bytes.len() < 4 || &bytes[..4] != b"wOF2" {
-        return Err(ThemeError::UnsafeAsset("invalid wOF2 signature".into()));
     }
     Ok(())
 }

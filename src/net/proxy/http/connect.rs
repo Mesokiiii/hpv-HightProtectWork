@@ -2,6 +2,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use crate::net::proxy::addr::TargetAddr;
 use crate::net::proxy::error::ProxyError;
@@ -9,6 +10,27 @@ use crate::net::proxy::http::parser::{find_header_end, parse_http_request, HttpM
 
 /// Maximum accepted HTTP request head size (8 KiB, stack-allocated).
 pub const MAX_HTTP_HEADER_BYTES: usize = 8192;
+const HTTP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct SavedTimeouts {
+    prev_read: Option<Duration>,
+    prev_write: Option<Duration>,
+}
+
+impl SavedTimeouts {
+    fn apply(stream: &TcpStream, timeout: Duration) -> Self {
+        let prev_read = stream.read_timeout().ok().flatten();
+        let prev_write = stream.write_timeout().ok().flatten();
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        Self { prev_read, prev_write }
+    }
+
+    fn restore(self, stream: &TcpStream) {
+        let _ = stream.set_read_timeout(self.prev_read);
+        let _ = stream.set_write_timeout(self.prev_write);
+    }
+}
 
 /// Wire response sent to acknowledge an established HTTP `CONNECT` tunnel.
 pub const HTTP_200_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -19,7 +41,8 @@ pub const HTTP_200_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\
 /// Uses `peek` + exact consumption so any pipelined bytes immediately following
 /// `\r\n\r\n` remain untouched in the kernel socket receive buffer.
 pub fn handle_http_connect(stream: &mut TcpStream) -> Result<TargetAddr, ProxyError> {
-    match read_http_connect(stream) {
+    let saved = SavedTimeouts::apply(stream, HTTP_HANDSHAKE_TIMEOUT);
+    let res = match read_http_connect_inner(stream) {
         Ok(target) => {
             send_http_established(stream)?;
             Ok(target)
@@ -33,12 +56,21 @@ pub fn handle_http_connect(stream: &mut TcpStream) -> Result<TargetAddr, ProxyEr
             Err(ProxyError::HeaderTooLarge)
         }
         Err(e) => Err(e),
-    }
+    };
+    saved.restore(stream);
+    res
 }
 
 /// Reads and validates an HTTP `CONNECT` request head WITHOUT sending the `200`
 /// response yet (for callers that dial upstream before replying).
 pub fn read_http_connect(stream: &mut TcpStream) -> Result<TargetAddr, ProxyError> {
+    let saved = SavedTimeouts::apply(stream, HTTP_HANDSHAKE_TIMEOUT);
+    let res = read_http_connect_inner(stream);
+    saved.restore(stream);
+    res
+}
+
+fn read_http_connect_inner(stream: &mut TcpStream) -> Result<TargetAddr, ProxyError> {
     let mut buf = [0u8; MAX_HTTP_HEADER_BYTES];
     let head_len = read_http_head_exact(stream, &mut buf)?;
     let req = parse_http_request(&buf[..head_len])?;

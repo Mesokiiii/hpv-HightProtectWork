@@ -83,7 +83,7 @@ fn decode_qname_internal(
             }
             let ptr = (((tag & 0x3F) as usize) << 8) | (buf[pos + 1] as usize);
             jumps = jumps.wrapping_add(1);
-            if ptr < DNS_HEADER_LEN || ptr >= buf.len() || ptr == pos || jumps > DNS_MAX_JUMPS {
+            if ptr < DNS_HEADER_LEN || ptr >= pos || jumps > DNS_MAX_JUMPS {
                 return Err(PacketError::DnsPointerLoop);
             }
             wire_end.get_or_insert(pos + 2);
@@ -102,11 +102,15 @@ fn decode_qname_internal(
         if written + sep + len > DNS_MAX_NAME_LEN {
             return Err(PacketError::DnsNameTooLong);
         }
+        let label = &buf[pos + 1..end];
+        if label.iter().any(|&b| b == b'.' || b == 0 || b < 0x20 || b == 0x7F) {
+            return Err(PacketError::InvalidDnsLabel);
+        }
         if sep != 0 {
             out[written] = b'.';
             written += 1;
         }
-        out[written..written + len].copy_from_slice(&buf[pos + 1..end]);
+        out[written..written + len].copy_from_slice(label);
         written += len;
         pos = end;
     }

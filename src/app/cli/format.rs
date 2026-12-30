@@ -2,6 +2,7 @@
 
 use core::fmt::Write as _;
 
+use super::hex_util::strip_ansi_ctrl;
 use crate::lowlevel::arch::{
     cpu_features, has_adx, has_sse41, has_sse42, has_ssse3, CpuFeatures,
 };
@@ -118,9 +119,11 @@ pub fn format_profile_list(list: &[&ServerProfile]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{:<18} {:<12} {:<24} {:<26} SECURITY", "ID", "KIND", "NAME", "ENDPOINT");
     for p in list {
-        let info = format_profile_security(p);
-        let ep = format!("{}:{}", p.host, p.port);
-        let _ = writeln!(out, "{:<18} {:<12?} {:<24} {:<26} {info}", p.id, p.kind, p.name, ep);
+        let info = strip_ansi_ctrl(&format_profile_security(p));
+        let id = strip_ansi_ctrl(&p.id);
+        let name = strip_ansi_ctrl(&p.name);
+        let ep = strip_ansi_ctrl(&format!("{}:{}", p.host, p.port));
+        let _ = writeln!(out, "{id:<18} {:<12?} {name:<24} {ep:<26} {info}", p.kind);
     }
     let _ = writeln!(out, "Total: {} profile(s)", list.len());
     out

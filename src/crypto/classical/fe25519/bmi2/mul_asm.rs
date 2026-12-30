@@ -10,7 +10,8 @@ use core::arch::asm;
 ///
 /// # Safety
 /// Caller must ensure the running x86_64 CPU supports both `bmi2` and `adx`.
-#[inline(always)]
+#[target_feature(enable = "bmi2,adx")]
+#[inline(never)]
 pub(crate) unsafe fn fe64_mul_adx(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     let (r0, r1, r2, r3): (u64, u64, u64, u64);
     asm!(

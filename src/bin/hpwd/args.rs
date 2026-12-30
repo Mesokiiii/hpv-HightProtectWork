@@ -81,8 +81,8 @@ where
 
 fn parse_nonempty_path(flag: &str, val: Option<String>) -> Result<PathBuf, String> {
     let v = val.ok_or_else(|| format!("option '{flag}' requires a <path> value"))?;
-    if v.is_empty() {
-        return Err(format!("option '{flag}' path cannot be empty"));
+    if v.is_empty() || v.bytes().any(|b| b == 0) {
+        return Err(format!("option '{flag}' path cannot be empty or contain NUL"));
     }
     Ok(PathBuf::from(v))
 }

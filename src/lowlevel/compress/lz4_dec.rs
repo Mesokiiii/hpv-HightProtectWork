@@ -106,12 +106,14 @@ pub fn decompress_block(src: &[u8], out: &mut [u8]) -> Result<usize, CompressErr
         if lit_op_end > out_len {
             return Err(CompressError::OutputTooSmall);
         }
-        if lit_len <= 8 && ip + 8 <= src_len && op + 8 <= out_len {
+        if lit_len == 0 {
+            // Skip speculative 8/16-byte copy so trailing compressed bytes are not copied past `op`.
+        } else if lit_len <= 8 && ip + 8 <= src_len && op + 8 <= out_len {
             store_u64_le(&mut out[op..], load_u64_le(&src[ip..]));
         } else if lit_len <= 16 && ip + 16 <= src_len && op + 16 <= out_len {
             store_u64_le(&mut out[op..], load_u64_le(&src[ip..]));
             store_u64_le(&mut out[op + 8..], load_u64_le(&src[ip + 8..]));
-        } else if lit_len > 0 {
+        } else {
             out[op..lit_op_end].copy_from_slice(&src[ip..lit_ip_end]);
         }
         ip = lit_ip_end;

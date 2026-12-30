@@ -7,14 +7,18 @@ use crate::os::net::resilience::journal::{FLAG_PROXY_MUTATED, FLAG_ROUTES_MUTATE
 #[cfg(windows)]
 use crate::os::net::resilience::win_route::query_best_uplink_v4;
 use crate::os::net::resilience::{current_boot_epoch_secs, NetStateJournal};
+#[cfg(windows)]
+use crate::os::net::tun_os::resolve_interface_alias;
 use crate::os::net::tun_os::{
-    extract_profile_hosts, remove_bypass_routes, remove_split_default_routes,
-    resolve_interface_alias, resolve_profile_ips, DEFAULT_TUN_NAME,
+    add_bypass_routes, extract_profile_hosts, remove_bypass_routes, remove_split_default_routes,
+    resolve_profile_ips, DEFAULT_TUN_NAME,
 };
 use crate::protocol::ServerProfile;
 use crate::storage::config_gen::CoreSupervisor;
 
 const STALE_TUN_GW: [u8; 4] = [10, 255, 0, 2];
+const MAX_JOURNAL_IPS: usize = 16;
+const MAX_JOURNAL_IP_BYTES: usize = 256;
 
 /// Resolves all public IPv4/IPv6 bypass targets for `profile`; fails if hosts exist but none resolve.
 pub(super) fn resolve_required_bypass_ips(profile: &ServerProfile) -> Result<Vec<IpAddr>, String> {
@@ -30,8 +34,25 @@ pub(super) fn ipv4_only(ips: &[IpAddr]) -> Vec<Ipv4Addr> {
     ips.iter().filter_map(|ip| match *ip { IpAddr::V4(v4) => Some(v4), IpAddr::V6(_) => None }).collect()
 }
 
+/// Installs `/32` bypass routes one by one so failure rolls back ONLY actually added entries.
+pub(super) fn add_bypass_routes_tracked(ips: &[Ipv4Addr], gw: [u8; 4], uplink_if: u32) -> Result<Vec<Ipv4Addr>, String> {
+    let mut added = Vec::with_capacity(ips.len());
+    for &ip in ips {
+        if added.contains(&ip) { continue; }
+        match add_bypass_routes(&[ip], gw, uplink_if) {
+            Ok(v) => {
+                for a in v { if !added.contains(&a) { added.push(a); } }
+            }
+            Err(e) => {
+                if !added.is_empty() { remove_bypass_routes(&added); }
+                return Err(e);
+            }
+        }
+    }
+    Ok(added)
+}
+
 /// Queries the active physical IPv4 uplink `(gateway_v4, if_index, alias)`.
-/// Rejects stale legacy TUN gateway `10.255.0.2` and `[0,0,0,0]` On-link competing TUN routes.
 pub(super) fn query_uplink() -> Result<([u8; 4], u32, Option<String>), String> {
     #[cfg(windows)]
     let (gw, idx, alias) = {
@@ -56,37 +77,45 @@ pub(super) fn query_uplink() -> Result<([u8; 4], u32, Option<String>), String> {
     Ok((gw, idx, alias))
 }
 
-/// Persists `net_state.journal` with IPv4-first CSV bypass IPs (up to 16 entries / 256 bytes).
+/// Persists `net_state.journal` with IPv4-first CSV bypass IPs (preserving prior `orig_proxy_*`).
 pub(super) fn write_tun_journal(dir: &Path, profile: &ServerProfile, ips: &[IpAddr], prev_proxy_active: bool) {
-    let prev = if prev_proxy_active { NetStateJournal::load(dir).ok().flatten() } else { None };
+    let prev = NetStateJournal::load(dir).ok().flatten();
     let mut flags = FLAG_TUN_ACTIVE | FLAG_ROUTES_MUTATED;
-    let (en, srv, byp) = match prev {
-        Some(j) if (j.flags & FLAG_PROXY_MUTATED) != 0 => {
-            flags |= FLAG_PROXY_MUTATED;
-            (j.orig_proxy_enabled, j.orig_proxy_server, j.orig_proxy_bypass)
-        }
-        _ => (false, String::new(), String::new()),
-    };
-    let mut csv = String::new();
+    if prev_proxy_active { flags |= FLAG_PROXY_MUTATED; }
+    let (en, srv, byp) = prev.map_or((false, String::new(), String::new()), |j| {
+        (j.orig_proxy_enabled, j.orig_proxy_server, j.orig_proxy_bypass)
+    });
+    let (mut csv, mut total, mut kept) = (String::new(), 0usize, 0usize);
     let ordered = ips.iter().filter(|ip| ip.is_ipv4()).chain(ips.iter().filter(|ip| ip.is_ipv6()));
-    for ip in ordered.take(16) {
+    for ip in ordered {
+        total += 1;
+        if kept >= MAX_JOURNAL_IPS { continue; }
         let s = ip.to_string();
-        if !csv.is_empty() {
-            if csv.len() + 1 + s.len() > 256 { break; }
-            csv.push(',');
-        }
+        let need = if csv.is_empty() { s.len() } else { 1 + s.len() };
+        if csv.len() + need > MAX_JOURNAL_IP_BYTES { continue; }
+        if !csv.is_empty() { csv.push(','); }
         csv.push_str(&s);
+        kept += 1;
     }
-    let server_ip = if csv.is_empty() { profile.host.chars().take(255).collect() } else { csv };
-    let _ = NetStateJournal {
+    if kept < total {
+        eprintln!("[tun] net_state.journal bypass IP limit reached: recorded {kept}/{total} (max {MAX_JOURNAL_IPS} entries / {MAX_JOURNAL_IP_BYTES}B)");
+    }
+    let server_ip = if csv.is_empty() {
+        if profile.host.chars().count() > 255 {
+            eprintln!("[tun] net_state.journal host truncated to 255 chars");
+        }
+        profile.host.chars().take(255).collect()
+    } else { csv };
+    if let Err(e) = (NetStateJournal {
         flags, owner_pid: std::process::id(), boot_epoch_secs: current_boot_epoch_secs(),
         tun_ifname: DEFAULT_TUN_NAME.to_owned(), server_ip, server_port: profile.port,
         orig_proxy_enabled: en, orig_proxy_server: srv, orig_proxy_bypass: byp,
-    }.save_atomic(dir);
+    }).save_atomic(dir) {
+        eprintln!("[tun] failed to persist net_state.journal: {e}");
+    }
 }
 
-/// Applies Linux/non-Windows interface IP/DNS & split-default routes (no-op on Windows, where
-/// Xray 26.11.9 native TUN configures adapter IP, DNS, routes, and WFP atomically).
+/// Applies Linux/non-Windows interface IP/DNS & split-default routes (no-op on Windows).
 pub(super) fn configure_os_tun_if_needed(if_index: u32, mtu: u16) -> Result<(), String> {
     #[cfg(not(windows))]
     {
@@ -112,7 +141,7 @@ pub(super) fn rollback_start(
     if let Some(s) = sup { let _ = s.stop(); }
     #[cfg(not(windows))] remove_split_default_routes();
     #[cfg(windows)] let _ = remove_split_default_routes;
-    remove_bypass_routes(added_v4);
+    if !added_v4.is_empty() { remove_bypass_routes(added_v4); }
     if !keep_journal { let _ = NetStateJournal::remove(dir); }
     Err(err)
 }

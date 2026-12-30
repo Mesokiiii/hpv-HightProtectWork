@@ -1,25 +1,30 @@
-import { $, $$, formatTimer, plural } from './dom.js';
+import { $, $$, formatTimer, pluralCount, safeHostFromUrl, t } from './dom.js';
 import {
   closeWindow,
   invokeCmd,
   isSafeThemeHref,
   listenEvent,
   minimizeWindow,
-  parseUriPreview,
   themeAssetUrl,
   toggleMaximizeWindow,
 } from './transport.js';
 import {
   DEFAULT_SETTINGS,
-  MODE_LABEL,
+  advancePendingImport,
+  clearAllHwidAllowed,
+  clearHwidAllowed,
   connectError,
+  enqueuePendingImport,
   getActiveSub,
   getKillSwitchMeta,
   getSelectedServer,
   isExpired,
   isExportBlocked,
   markHwidAllowed,
+  modeLabel,
   realServers,
+  relocalizeState,
+  resetTrafficSpeed,
   serverTitle,
   setPings,
   state,
@@ -44,11 +49,19 @@ const DIRECT_URI_RE = /^(?:(?:vless|vmess|trojan|ss|shadowsocks|hy2|hysteria2|hy
 
 const SETTINGS_KEYS = [
   'mode', 'killSwitch', 'connectOnLaunch', 'autostart', 'trayOnClose', 'autoReconnect',
-  'subThemes', 'language', 'autoUpdate', 'expert', 'socksPort', 'httpPort', 'allowLan',
-  'ipv6', 'dns', 'dnsMode', 'mtu', 'routingPreset', 'lanDirect', 'providerRouting',
+  'subThemes', 'language', 'showRuBypassToggle', 'autoUpdate', 'expert', 'socksPort', 'httpPort',
+  'allowLan', 'ipv6', 'dns', 'dnsMode', 'mtu', 'routingPreset', 'lanDirect', 'providerRouting',
   'dpi', 'fragPackets', 'fragLength', 'fragInterval', 'noise', 'balancer', 'probeUrl',
   'probeInterval', 'rekey', 'mux', 'muxConcurrency', 'logLevel', 'userAgent', 'theme', 'accent',
 ];
+
+function applyLocale(lang) {
+  const api = window.HPW_I18N;
+  if (!api) return;
+  api.setLocale(lang || 'ru');
+  api.applyI18n();
+  relocalizeState();
+}
 
 function buildSettingsPayload(s) {
   const out = {};
@@ -64,38 +77,31 @@ function errText(err, ctx = '') {
     .replace(/^daemon error \d+:\s*/i, '')
     .replace(/^daemon rejected import:?\s*/i, '')
     .trim();
-  if (!s) return 'Что-то пошло не так. Попробуйте ещё раз';
+  if (!s) return t('err.generic');
   if (s.includes('TUN_NEEDS_ADMIN:')) {
-    return s.replace(/^.*?TUN_NEEDS_ADMIN:\s*/i, '').trim() || 'Для режима TUN нужны права администратора';
+    return s.replace(/^.*?TUN_NEEDS_ADMIN:\s*/i, '').trim() || t('err.tunAdmin');
   }
   if (s.includes('TUN_NO_WINTUN:')) {
-    return s.replace(/^.*?TUN_NO_WINTUN:\s*/i, '').trim() || 'Не найден драйвер wintun.dll для режима TUN';
+    return s.replace(/^.*?TUN_NO_WINTUN:\s*/i, '').trim() || t('err.tunNoWintun');
   }
   const low = s.toLowerCase();
   if (low.includes('session key') || low.includes('hpwd') || low.includes('ipc ') || low.includes('os error 2')) {
-    return 'Служба подключения запускается — попробуйте ещё раз через секунду';
+    return t('err.daemonStarting');
   }
-  if (low.includes('timed out') || low.includes('timeout')) {
-    return 'Сервер не отвечает. Проверьте интернет и попробуйте снова';
-  }
+  if (low.includes('timed out') || low.includes('timeout')) return t('err.timeout');
   if (low.includes('winhttp') || low.includes('dns') || low.includes('connect') || low.includes('network')) {
-    return 'Не удалось связаться с сервером. Проверьте интернет';
+    return t('err.network');
   }
-  if (ctx === 'sub' && (low.includes('404') || low.includes('not found'))) {
-    return 'Подписка по этой ссылке не найдена. Проверьте ссылку';
-  }
+  if (ctx === 'sub' && (low.includes('404') || low.includes('not found'))) return t('err.subNotFound');
   if (ctx === 'sub' && (low.includes('401') || low.includes('403') || low.includes('forbidden'))) {
-    return 'Доступ к подписке отклонён. Возможно, ссылка устарела';
+    return t('err.subForbidden');
   }
-  if (low.includes('no valid proxy') || low.includes('empty subscription')) {
-    return 'В этой ссылке не найдено серверов. Проверьте, актуальна ли подписка';
-  }
+  if (low.includes('no valid proxy') || low.includes('empty subscription')) return t('err.subEmpty');
   return s;
 }
 
 function serverCountLabel(sub) {
-  const n = realServers(sub).length;
-  return `${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`;
+  return pluralCount('plural.server', realServers(sub).length);
 }
 
 const themeMq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -133,18 +139,25 @@ function applyAccent(name) {
   });
 }
 
-// Apply immediately on script load to avoid light/accent flash
 applyTheme();
 applyAccent(accentPref);
 
-async function persistSettings() {
-  try {
-    await invokeCmd('save_settings', { settings: buildSettingsPayload(state.settings) });
-    return true;
-  } catch (e) {
-    showToast(`Ошибка сохранения: ${errText(e)}`);
-    return false;
-  }
+let settingsSaveChain = Promise.resolve(true);
+
+function persistSettings() {
+  const payload = buildSettingsPayload(state.settings);
+  const run = async () => {
+    try {
+      await invokeCmd('save_settings', { settings: payload });
+      return true;
+    } catch (e) {
+      showToast(t('err.saveFailed', { err: errText(e) }));
+      return false;
+    }
+  };
+  const next = settingsSaveChain.then(run, run);
+  settingsSaveChain = next.catch(() => false);
+  return next;
 }
 
 function setTheme(pref, persist = true) {
@@ -155,7 +168,7 @@ function setTheme(pref, persist = true) {
   } catch {}
   state.settings.theme = pref;
   applyTheme();
-  if (persist) persistSettings();
+  if (persist) void persistSettings();
 }
 
 function setAccent(name, persist = true) {
@@ -165,7 +178,7 @@ function setAccent(name, persist = true) {
   } catch {}
   state.settings.accent = name;
   applyAccent(name);
-  if (persist) persistSettings();
+  if (persist) void persistSettings();
 }
 
 function applySandboxedThemeLink(forceReload = false) {
@@ -213,19 +226,19 @@ function closeModal(id) {
 function openExportModal(title, content) {
   const titleEl = $('#exportModalTitle');
   const bodyEl = $('#exportModalBody');
-  if (titleEl) titleEl.textContent = title || 'Экспорт';
+  if (titleEl) titleEl.textContent = title || t('modal.exportTitle');
   if (bodyEl) bodyEl.textContent = String(content ?? '');
   openModal('exportModal');
 }
 
 let confirmAction = null;
 function askConfirm(title, text, okLabel, action) {
-  const t = $('#confirmTitle');
-  const d = $('#confirmText');
-  const ok = $('#confirmOkBtn');
-  if (t) t.textContent = title;
-  if (d) d.textContent = text;
-  if (ok) ok.textContent = okLabel;
+  const tEl = $('#confirmTitle');
+  const dEl = $('#confirmText');
+  const okEl = $('#confirmOkBtn');
+  if (tEl) tEl.textContent = title;
+  if (dEl) dEl.textContent = text;
+  if (okEl) okEl.textContent = okLabel;
   confirmAction = action;
   openModal('confirmModal');
 }
@@ -234,7 +247,7 @@ function renderPendingImport() {
   const modal = $('#hpw-import-confirm');
   if (!modal) return;
   const imp = state.pendingImport;
-  if (!imp || !imp.raw_uri) {
+  if (!imp || !(imp.rawPreview || imp.raw_uri)) {
     modal.hidden = true;
     return;
   }
@@ -246,7 +259,7 @@ function renderPendingImport() {
   setTxt('#imp-scheme', imp.scheme);
   setTxt('#imp-endpoint', imp.host ? `${imp.host}:${imp.port || 443}` : '—');
   setTxt('#imp-security', imp.security);
-  setTxt('#imp-raw', imp.raw_uri);
+  setTxt('#imp-raw', imp.rawPreview || imp.raw_uri);
   modal.hidden = false;
 }
 
@@ -274,7 +287,7 @@ function syncSidebar() {
   const ksMeta = getKillSwitchMeta();
   const ksSub = $('#sidebarKillSwitchSub');
   if (ksSub) {
-    ksSub.textContent = ksMeta.state === 'off' ? 'Защита при обрыве' : ksMeta.label;
+    ksSub.textContent = ksMeta.state === 'off' ? t('sidebar.ksProtection') : ksMeta.label;
     ksSub.classList.remove('ks-sub--ok', 'ks-sub--warn', 'ks-sub--danger');
     if (ksMeta.tone === 'ok') ksSub.classList.add('ks-sub--ok');
     else if (ksMeta.tone === 'warn') ksSub.classList.add('ks-sub--warn');
@@ -286,7 +299,7 @@ function syncSidebar() {
     settingsKs.className = `ks-status ks-status--${ksMeta.tone}`;
   }
   const protoLbl = $('#sidebarProtocolLabel');
-  if (protoLbl) protoLbl.textContent = MODE_LABEL[S.mode] || 'Системный прокси';
+  if (protoLbl) protoLbl.textContent = modeLabel(S.mode);
 
   $$('.mode-switch [data-mode]').forEach((b) => {
     const on = b.dataset.mode === S.mode;
@@ -313,6 +326,7 @@ const connectHandlers = {
 };
 
 function renderAll() {
+  window.HPW_I18N?.applyI18n?.();
   renderConnectCard();
   renderSubscriptionsUI(connectHandlers);
   renderSettings({ themePref, accentPref });
@@ -349,7 +363,6 @@ function ensureSessionTimer() {
 }
 
 let polling = false;
-let switchingServer = false;
 let connectGen = 0;
 let pingQueued = false;
 
@@ -367,6 +380,7 @@ async function hydrateAll({ checkUpdate = false } = {}) {
   const rules = rulesRes.status === 'fulfilled' ? rulesRes.value : null;
 
   syncFromBackend(dash, subs, settings, rules);
+  applyLocale(state.settings.language);
 
   if (settings?.theme && VALID_THEMES.has(settings.theme)) {
     themePref = settings.theme;
@@ -416,7 +430,7 @@ async function refreshSubAndDash() {
 }
 
 async function pollTelemetry() {
-  if (polling || state.status === 'connecting' || switchingServer) return;
+  if (polling || state.status === 'connecting' || state.switchingServer) return;
   polling = true;
   const gen = connectGen;
   try {
@@ -424,7 +438,7 @@ async function pollTelemetry() {
     const prevConnected = state.status === 'connected';
     const prevLockdown = state.killSwitchLockdown;
     const dash = await invokeCmd('get_dashboard_state');
-    if (gen !== connectGen || state.status === 'connecting' || switchingServer) return;
+    if (gen !== connectGen || state.status === 'connecting' || state.switchingServer) return;
     if (dash) {
       syncFromBackend(dash, null, null, null);
       ensureSessionTimer();
@@ -432,7 +446,7 @@ async function pollTelemetry() {
       syncSidebar();
       renderPendingImport();
       if (!prevLockdown && state.killSwitchLockdown) {
-        showToast('Kill Switch сработал — интернет заблокирован', 5000);
+        showToast(t('toast.ksTriggered'), 5000);
       }
       if (prevOnline !== state.daemonOnline || prevConnected !== (state.status === 'connected')) {
         renderSubscriptionsUI(connectHandlers);
@@ -474,6 +488,7 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
       state.tunMode = false;
       state.activeMode = null;
       state.error = err;
+      resetTrafficSpeed();
       renderConnectCard();
     }
     if (sub && sub.hwid && !sub.hwidAllowed) askHwid(sub);
@@ -481,12 +496,13 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
   }
 
   if (switching) {
-    switchingServer = true;
+    state.switchingServer = true;
     state.error = '';
     renderConnectCard();
-    showToast(`Переключаем на ${serverTitle(srv)}…`);
+    renderSubscriptionsUI(connectHandlers);
+    showToast(t('toast.switching', { name: serverTitle(srv) }));
   } else {
-    switchingServer = false;
+    state.switchingServer = false;
     stopSessionTimer();
     const timerEl = $('#sessionTimer');
     if (timerEl) timerEl.textContent = '00:00:00';
@@ -502,7 +518,7 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
     });
     if (gen !== connectGen) return;
     if (res && res.ok === false) {
-      throw new Error(res.message || 'Не удалось подключиться');
+      throw new Error(res.message || t('err.generic'));
     }
     state.status = 'connected';
     state.connected = true;
@@ -510,27 +526,27 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
     state.activeMode = state.settings.mode;
     state.killSwitchLockdown = false;
     state.error = '';
-    if (!switching) state.connectedSeconds = 0;
+    if (!switching) {
+      state.connectedSeconds = 0;
+      resetTrafficSpeed();
+    }
     ensureSessionTimer();
     const dash = await invokeCmd('get_dashboard_state').catch(() => null);
     if (gen !== connectGen) return;
     if (dash) syncFromBackend(dash, null, null, null);
-    renderConnectCard();
-    renderSubscriptionsUI(connectHandlers);
-    syncSidebar();
     const cur = getSelectedServer() || srv;
-    if (switching) {
-      showToast(`Подключено: ${serverTitle(cur)}`);
-    } else {
-      showToast(`Подключено: ${serverTitle(cur)}${cur.city ? ` · ${cur.city}` : ''}`);
-    }
+    showToast(
+      switching || !cur.city
+        ? t('toast.connected', { name: serverTitle(cur) })
+        : t('toast.connectedCity', { name: serverTitle(cur), city: cur.city })
+    );
   } catch (e) {
     if (gen !== connectGen) return;
     const rawMsg = !e ? '' : typeof e === 'string' ? e : e.message || String(e);
     if (state.settings.mode === 'tun' && rawMsg.includes('TUN_NEEDS_ADMIN')) {
       let elevCancelled = false;
       if (!retriedAdmin) {
-        showToast('Нужны права администратора для режима TUN — подтвердите запрос Windows…', 4200);
+        showToast(t('toast.elevPrompt'), 4200);
         try {
           await invokeCmd('elevate_daemon_for_tun');
           if (gen !== connectGen) return;
@@ -556,37 +572,20 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
         state.tunMode = Boolean(dash.tun_mode);
         state.error = '';
         ensureSessionTimer();
-        renderConnectCard();
-        renderSubscriptionsUI(connectHandlers);
         renderSettings({ themePref, accentPref });
-        syncSidebar();
-        showToast(
-          elevCancelled
-            ? 'Запрос прав администратора отменён — остались в режиме «Системный прокси»'
-            : 'Для режима TUN нужны права администратора — остались в режиме «Системный прокси»',
-          4200
-        );
+        showToast(t(elevCancelled ? 'toast.elevKeptProxy' : 'toast.elevKeptProxyAdmin'), 4200);
         return;
       }
       if (dash) syncFromBackend(dash, null, null, null);
-      const adminErr =
-        'Для режима TUN (Telegram, Discord, игры) нужны права администратора. Подтвердите запрос UAC или переключитесь на «Прокси»';
       state.status = 'error';
       state.connected = false;
       state.tunMode = false;
       state.activeMode = null;
-      state.error = adminErr;
+      state.error = t('err.tunAdminFull');
+      resetTrafficSpeed();
       stopSessionTimer();
-      renderConnectCard();
-      renderSubscriptionsUI(connectHandlers);
       renderSettings({ themePref, accentPref });
-      syncSidebar();
-      showToast(
-        elevCancelled
-          ? 'Запрос UAC отменён — для режима TUN нужны права администратора'
-          : 'Для режима TUN нужны права администратора',
-        4200
-      );
+      showToast(t(elevCancelled ? 'toast.elevCancelledAdmin' : 'toast.adminRequired'), 4200);
       return;
     }
     if (switching) {
@@ -600,10 +599,7 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
         state.tunMode = Boolean(dash.tun_mode);
         state.error = '';
         ensureSessionTimer();
-        renderConnectCard();
-        renderSubscriptionsUI(connectHandlers);
-        syncSidebar();
-        showToast(`Не удалось переключиться — остались на ${serverTitle(getSelectedServer())}`);
+        showToast(t('toast.switchFailedKept', { name: serverTitle(getSelectedServer()) }));
         return;
       }
     }
@@ -612,25 +608,29 @@ async function startConnect({ switching = false, prevServerId = null, retriedAdm
     state.tunMode = false;
     state.activeMode = null;
     state.error = errText(e);
+    resetTrafficSpeed();
     stopSessionTimer();
-    renderConnectCard();
-    renderSubscriptionsUI(connectHandlers);
-    showToast(`Ошибка подключения: ${state.error}`);
+    showToast(t('err.connectFailed', { err: state.error }));
   } finally {
-    if (switching && gen === connectGen) switchingServer = false;
+    if (gen === connectGen) {
+      state.switchingServer = false;
+      renderConnectCard();
+      renderSubscriptionsUI(connectHandlers);
+      syncSidebar();
+    }
   }
 }
 
 async function disconnect(silent = false) {
   const gen = ++connectGen;
   const wasLockdown = state.killSwitchLockdown;
-  switchingServer = false;
+  state.switchingServer = false;
   stopSessionTimer();
   try {
     await invokeCmd('disconnect_vpn');
   } catch (e) {
     if (gen !== connectGen) return;
-    if (!silent) showToast(`Ошибка отключения: ${errText(e)}`);
+    if (!silent) showToast(t('err.disconnect', { err: errText(e) }));
   }
   if (gen !== connectGen) return;
   state.status = 'disconnected';
@@ -640,26 +640,28 @@ async function disconnect(silent = false) {
   state.killSwitchLockdown = false;
   state.error = '';
   state.connectedSeconds = 0;
+  resetTrafficSpeed();
   const timerEl = $('#sessionTimer');
   if (timerEl) timerEl.textContent = '00:00:00';
   const dash = await invokeCmd('get_dashboard_state').catch(() => null);
   if (gen !== connectGen) return;
   if (dash) syncFromBackend(dash, null, null, null);
   renderConnectCard();
+  renderSubscriptionsUI(connectHandlers);
   syncSidebar();
   if (!silent) {
-    showToast(wasLockdown ? 'Kill Switch снят — интернет восстановлен' : 'Соединение завершено');
+    showToast(wasLockdown ? t('toast.ksCleared') : t('toast.disconnected'));
   }
 }
 
 function selectServer(srvId) {
-  if (!srvId || srvId === state.selectedServerId) return;
+  if (state.switchingServer || !srvId || srvId === state.selectedServerId) return;
   const prevServerId = state.selectedServerId;
   state.selectedServerId = srvId;
   if (state.status === 'connected') {
-    startConnect({ switching: true, prevServerId });
+    void startConnect({ switching: true, prevServerId });
   } else if (state.status === 'connecting') {
-    startConnect();
+    void startConnect();
   } else {
     if (state.status === 'error') {
       state.status = 'disconnected';
@@ -688,41 +690,38 @@ function activateSub(id) {
   if (search) search.value = '';
   renderAll();
   if (wasConnected) {
-    if (sub.servers.length) startConnect({ switching: true, prevServerId });
-    else disconnect(true);
+    if (sub.servers.length) void startConnect({ switching: true, prevServerId });
+    else void disconnect(true);
   } else if (wasConnecting) {
-    if (sub.servers.length) startConnect();
-    else disconnect(true);
+    if (sub.servers.length) void startConnect();
+    else void disconnect(true);
   } else if (sub.hwid && !sub.hwidAllowed) {
     askHwid(sub);
   }
-  showToast(`Подписка: ${sub.name}`);
+  showToast(t('toast.subSelected', { name: sub.name }));
 }
 
 const ACTION_COOLDOWN_MS = 3000;
 
 async function runPingServers({ silent = false, force = false } = {}) {
   if (state.pinging) {
-    if (silent && force) {
-      pingQueued = true;
-    } else if (!silent) {
-      showToast('Ожидайте, ваш запрос в обработке…');
-    }
+    if (silent && force) pingQueued = true;
+    else if (!silent) showToast(t('toast.busy'));
     return;
   }
   if (!force && Date.now() < state.pingCooldownUntil) {
-    if (!silent) showToast('Подождите пару секунд перед повторной проверкой');
+    if (!silent) showToast(t('toast.cooldownPing'));
     return;
   }
   state.pinging = true;
   renderSubscriptionsUI(connectHandlers);
-  if (!silent) showToast('Проверяем задержку серверов…');
+  if (!silent) showToast(t('toast.pingStart'));
   try {
     const results = await invokeCmd('ping_servers');
     if (results) setPings(results);
-    if (!silent) showToast('Задержка серверов обновлена');
+    if (!silent) showToast(t('toast.pingDone'));
   } catch (e) {
-    if (!silent) showToast(`Не удалось проверить задержку: ${errText(e)}`);
+    if (!silent) showToast(t('err.ping', { err: errText(e) }));
   } finally {
     state.pinging = false;
     if (!force) state.pingCooldownUntil = Date.now() + ACTION_COOLDOWN_MS;
@@ -737,30 +736,29 @@ async function runPingServers({ silent = false, force = false } = {}) {
 
 async function refreshAllSubscriptions() {
   if (state.refreshingSubs) {
-    showToast('Ожидайте, ваш запрос в обработке…');
+    showToast(t('toast.busy'));
     return;
   }
   if (Date.now() < state.subRefreshCooldownUntil) {
-    showToast('Подождите пару секунд перед повторным обновлением');
+    showToast(t('toast.cooldownRefresh'));
     return;
   }
   const remoteSubs = state.subscriptions.filter((s) => !s.standalone && s.tag);
   if (!remoteSubs.length) {
-    showToast('Нет подписок для обновления');
+    showToast(t('toast.noSubsToRefresh'));
     return;
   }
   state.refreshingSubs = true;
   renderSubscriptionsUI(connectHandlers);
-  showToast(remoteSubs.length === 1 ? `Обновляем «${remoteSubs[0].name}»…` : 'Обновляем подписки…');
+  showToast(
+    remoteSubs.length === 1 ? t('toast.refreshOne', { name: remoteSubs[0].name }) : t('toast.refreshAll')
+  );
   let okCount = 0;
   let lastErr = '';
   try {
     for (const sub of remoteSubs) {
       try {
-        await invokeCmd('refresh_subscription', {
-          tag: sub.tag,
-          allowHwid: Boolean(sub.hwidAllowed),
-        });
+        await invokeCmd('refresh_subscription', { tag: sub.tag, allowHwid: Boolean(sub.hwidAllowed) });
         okCount += 1;
       } catch (e) {
         lastErr = errText(e, 'sub');
@@ -768,18 +766,17 @@ async function refreshAllSubscriptions() {
     }
     await refreshSubAndDash();
     if (okCount === remoteSubs.length) {
-      const updatedOne = remoteSubs.length === 1
-        ? state.subscriptions.find((s) => s.tag === remoteSubs[0].tag)
-        : null;
+      const updatedOne =
+        remoteSubs.length === 1 ? state.subscriptions.find((s) => s.tag === remoteSubs[0].tag) : null;
       showToast(
         updatedOne
-          ? `Подписка «${updatedOne.name}» обновлена · ${serverCountLabel(updatedOne)}`
-          : `Обновлено подписок: ${okCount}`
+          ? t('toast.refreshDoneOne', { name: updatedOne.name, count: serverCountLabel(updatedOne) })
+          : t('toast.refreshDoneMany', { count: okCount })
       );
     } else if (okCount > 0) {
-      showToast(`Обновлено ${okCount} из ${remoteSubs.length}: ${lastErr}`);
+      showToast(t('toast.refreshPartial', { ok: okCount, total: remoteSubs.length, err: lastErr }));
     } else {
-      showToast(`Не удалось обновить: ${lastErr || 'проверьте интернет'}`);
+      showToast(t('err.refresh', { err: lastErr || t('toast.checkInternet') }));
     }
   } finally {
     state.refreshingSubs = false;
@@ -787,18 +784,17 @@ async function refreshAllSubscriptions() {
     renderConnectCard();
     renderSubscriptionsUI(connectHandlers);
   }
-  if (okCount > 0) {
-    void runPingServers({ silent: true, force: true });
-  }
+  if (okCount > 0) void runPingServers({ silent: true, force: true });
 }
 
-async function openExternal(url, label = 'Ссылка') {
+async function openExternal(url, label = null) {
   if (!url) return;
+  const lbl = label || t('common.link');
   try {
     const res = await invokeCmd('open_external_url', { url });
-    showToast(res?.message || `${label}: открыто`);
+    showToast(res?.message || t('toast.externalOpened', { label: lbl }));
   } catch (e) {
-    showToast(`Не удалось открыть ссылку: ${errText(e)}`);
+    showToast(t('err.openLink', { err: errText(e) }));
   }
 }
 
@@ -820,44 +816,51 @@ function parseAddInput(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return null;
   const cryptMatch = trimmed.match(/newhpw:\/\/crypt1\/[A-Za-z0-9_+/=-]+/i);
-  if (cryptMatch) {
-    return { kind: 'sub', url: cryptMatch[0] };
-  }
+  if (cryptMatch) return { kind: 'sub', url: cryptMatch[0] };
   const deepWrap = trimmed.match(/(?:happ|newhpw|v2raytun|hiddify):\/\/(?:add|import)\/(\S+)/i);
   if (deepWrap) {
     let inner = deepWrap[1];
-    try { inner = decodeURIComponent(inner); } catch {}
-    if (/^newhpw:\/\/crypt1\/[A-Za-z0-9_+/=-]+/i.test(inner)) {
-      return { kind: 'sub', url: inner };
-    }
-    if (/^https?:\/\/[^\s/]+/i.test(inner)) {
-      return { kind: 'sub', url: inner };
-    }
-    if (DIRECT_URI_RE.test(inner)) {
-      return { kind: 'uri', raw: inner };
-    }
+    try {
+      inner = decodeURIComponent(inner);
+    } catch {}
+    if (/^newhpw:\/\/crypt1\/[A-Za-z0-9_+/=-]+/i.test(inner)) return { kind: 'sub', url: inner };
+    if (/^https?:\/\/[^\s/]+/i.test(inner)) return { kind: 'sub', url: inner };
+    if (DIRECT_URI_RE.test(inner)) return { kind: 'uri', raw: inner };
   }
-  if (DIRECT_URI_RE.test(trimmed)) {
-    return { kind: 'uri', raw: trimmed };
-  }
+  if (DIRECT_URI_RE.test(trimmed)) return { kind: 'uri', raw: trimmed };
   const httpMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
-  if (httpMatch) {
-    return { kind: 'sub', url: httpMatch[0] };
-  }
+  if (httpMatch) return { kind: 'sub', url: httpMatch[0] };
   const uriInText = trimmed.match(
     /(?:(?:vless|vmess|trojan|ss|shadowsocks|hy2|hysteria2|hysteria|tuic|hpw|pqnative|wg|wireguard):\/\/\S+|newhpw:\/\/(?!(?:add|import|crypt1)\/)\S+)/i
   );
-  if (uriInText) {
-    return { kind: 'uri', raw: uriInText[0] };
-  }
+  if (uriInText) return { kind: 'uri', raw: uriInText[0] };
   return null;
 }
 
+let pendingHwidResetUrl = '';
 function askHwid(sub) {
   if (!sub) return;
   state.pendingHwidSubId = sub.id;
-  const nameEl = $('#hwidSubName');
-  if (nameEl) nameEl.textContent = sub.name;
+  pendingHwidResetUrl = sub.hwidResetUrl || '';
+  const descEl = $('#hwidDesc');
+  if (descEl) descEl.textContent = t('modal.hwidDesc', { name: sub.name });
+  const extra = $('#hwidExtra');
+  const devInfo = $('#hwidDevicesInfo');
+  const resetBtn = $('#hwidResetBtn');
+  const hasDevices = sub.hwidLimit > 0;
+  const hasReset = Boolean(pendingHwidResetUrl);
+  if (devInfo) {
+    devInfo.hidden = !hasDevices;
+    if (hasDevices) {
+      devInfo.textContent = t('modal.hwidDevices', { active: sub.hwidActive ?? 0, limit: sub.hwidLimit });
+    }
+  }
+  if (resetBtn) {
+    resetBtn.hidden = !hasReset;
+    resetBtn.textContent = t('modal.hwidReset');
+    if (hasReset) resetBtn.title = safeHostFromUrl(pendingHwidResetUrl) || pendingHwidResetUrl;
+  }
+  if (extra) extra.hidden = !hasDevices && !hasReset;
   openModal('hwidModal');
 }
 
@@ -868,45 +871,61 @@ function askRemoveSub(subId) {
   const live = sub.id === state.activeSubId && state.status !== 'disconnected' && state.status !== 'error';
   const desc = $('#removeSubDesc');
   if (desc) {
-    desc.textContent = `«${sub.name}» исчезнет из списка вместе с серверами.${live ? ' Текущее соединение будет разорвано.' : ''} Добавить снова можно по ссылке`;
+    desc.textContent = t('modal.removeSubDesc', {
+      name: sub.name,
+      live: live ? t('modal.removeSubLive') : '',
+    });
   }
   openModal('removeSubModal');
 }
 
 async function refreshSubscription(tag) {
   if (state.refreshingSubs) {
-    showToast('Ожидайте, ваш запрос в обработке…');
+    showToast(t('toast.busy'));
     return;
   }
   if (Date.now() < state.subRefreshCooldownUntil) {
-    showToast('Подождите пару секунд перед повторным обновлением');
+    showToast(t('toast.cooldownRefresh'));
     return;
   }
   const sub = state.subscriptions.find((s) => s.tag === tag || s.id === tag);
   if (!sub || sub.standalone) return;
   state.refreshingSubs = true;
   renderSubscriptionsUI(connectHandlers);
-  showToast(`Обновляем «${sub.name}»…`);
+  showToast(t('toast.refreshOne', { name: sub.name }));
   let ok = false;
   try {
-    await invokeCmd('refresh_subscription', {
-      tag: sub.tag,
-      allowHwid: Boolean(sub.hwidAllowed),
-    });
+    await invokeCmd('refresh_subscription', { tag: sub.tag, allowHwid: Boolean(sub.hwidAllowed) });
     await refreshSubAndDash();
     const updated = state.subscriptions.find((s) => s.tag === sub.tag) || sub;
-    showToast(`Подписка «${updated.name}» обновлена · ${serverCountLabel(updated)}`);
+    showToast(t('toast.refreshDoneOne', { name: updated.name, count: serverCountLabel(updated) }));
     ok = true;
   } catch (e) {
-    showToast(`Не удалось обновить: ${errText(e, 'sub')}`);
+    showToast(t('err.refresh', { err: errText(e, 'sub') }));
   } finally {
     state.refreshingSubs = false;
     state.subRefreshCooldownUntil = Date.now() + ACTION_COOLDOWN_MS;
     renderSubscriptionsUI(connectHandlers);
   }
-  if (ok) {
-    void runPingServers({ silent: true, force: true });
+  if (ok) void runPingServers({ silent: true, force: true });
+}
+
+async function toggleQuickRuBypass() {
+  const prev = state.settings.routingPreset;
+  const next = prev === 'ru-direct' ? 'all' : 'ru-direct';
+  state.settings.routingPreset = next;
+  renderConnectCard();
+  renderSettings({ themePref, accentPref });
+  syncSidebar();
+  const saved = await persistSettings();
+  if (!saved) {
+    state.settings.routingPreset = prev;
+    renderConnectCard();
+    renderSettings({ themePref, accentPref });
+    syncSidebar();
+    return;
   }
+  showToast(t(next === 'ru-direct' ? 'quickRu.enabledToast' : 'quickRu.disabledToast'), 3400);
 }
 
 async function setSetting(key, val) {
@@ -924,26 +943,27 @@ async function setSetting(key, val) {
       } else if (!state.killSwitchLockdown) {
         state.killSwitchState = state.killSwitchArmed ? 'armed' : 'standby';
       }
-      showToast(res?.message || (val ? 'Kill Switch включён' : 'Kill Switch выключен'));
+      showToast(res?.message || t(val ? 'toast.ksOn' : 'toast.ksOff'));
     } catch (e) {
       state.settings[key] = prev;
       renderSettings({ themePref, accentPref });
       renderConnectCard();
       syncSidebar();
-      showToast(`Ошибка Kill Switch: ${errText(e)}`);
+      showToast(t('err.ks', { err: errText(e) }));
       return;
     }
   } else if (key === 'subThemes') {
     applySandboxedThemeLink(true);
+  } else if (key === 'language') {
+    applyLocale(val);
   }
 
   const saved = await persistSettings();
   if (!saved) {
     state.settings[key] = prev;
     if (key === 'subThemes') applySandboxedThemeLink(true);
-    renderSettings({ themePref, accentPref });
-    renderConnectCard();
-    syncSidebar();
+    if (key === 'language') applyLocale(prev);
+    renderAll();
     return;
   }
 
@@ -954,20 +974,16 @@ async function setSetting(key, val) {
 
   if (key === 'mode' || key === 'routingPreset') {
     if (state.status === 'connected') {
-      startConnect({ switching: true, prevServerId: state.selectedServerId });
+      void startConnect({ switching: true, prevServerId: state.selectedServerId });
     } else if (state.status === 'connecting') {
-      startConnect();
+      void startConnect();
     }
   }
-  if (key === 'balancer') {
-    renderSubscriptionsUI(connectHandlers);
-  }
-  renderSettings({ themePref, accentPref });
-  renderConnectCard();
-  syncSidebar();
+  renderAll();
 }
 
 async function saveRouteRules(silent = false) {
+  // Keep state.rules 1:1 with rendered DOM rule rows so empty drafts never shift indices
   const payload = state.rules
     .map((r) => ({
       matchExpr: String(r.matchExpr ?? r.match ?? '').trim(),
@@ -978,37 +994,37 @@ async function saveRouteRules(silent = false) {
   try {
     const res = await invokeCmd('save_route_rules', { rules: payload });
     renderInfo();
-    if (!silent) showToast(res?.message || 'Правила маршрутизации сохранены');
+    if (!silent) showToast(res?.message || t('toast.rulesSaved'));
   } catch (e) {
-    showToast(`Ошибка правил: ${errText(e)}`);
+    showToast(t('err.rules', { err: errText(e) }));
   }
 }
 
 function formatPqReport(pq) {
-  const mark = (ok) => (ok ? 'OK ✓' : 'не проверено');
+  const mark = (ok) => (ok ? t('report.pqOk') : t('report.pqUnchecked'));
   return [
-    `Текущая версия:  ${pq.current_version || '0.2.1'}`,
-    `Новая версия:    ${pq.latest_version || '—'}`,
-    `Статус:          ${pq.status_message || '—'}`,
+    `${t('report.pqCur')}  ${pq.current_version || '0.3.0'}`,
+    `${t('report.pqNew')}    ${pq.latest_version || '—'}`,
+    `${t('report.pqStatus')}          ${pq.status_message || '—'}`,
     '',
-    'Криптографическая проверка манифеста:',
+    t('report.pqHeader'),
     `  Ed25519:       ${mark(pq.ed25519_ok)}`,
     `  WOTS+/Merkle:  ${mark(pq.pq_sig_ok)}`,
     `  SHA3-512:      ${mark(pq.sha3_512_ok)}`,
     `  BLAKE3:        ${mark(pq.blake3_ok)}`,
     '',
-    'Примечания к релизу:',
-    pq.release_notes || 'Нет описания',
+    t('report.pqNotes'),
+    pq.release_notes || t('report.pqNoNotes'),
   ].join('\n');
 }
 
 async function copyToClipboard(text, okMsg) {
   try {
     await navigator.clipboard.writeText(String(text ?? ''));
-    showToast(okMsg || 'Скопировано в буфер обмена');
+    showToast(okMsg || t('common.copied'));
     return true;
   } catch {
-    showToast('Нет доступа к буферу обмена');
+    showToast(t('err.noClipboard'));
     return false;
   }
 }
@@ -1016,21 +1032,19 @@ async function copyToClipboard(text, okMsg) {
 async function runSettingsAction(act, id) {
   switch (act) {
     case 'checkUpdate': {
-      showToast('Проверка обновлений…');
+      showToast(t('toast.updChecking'));
       try {
         const upd = await invokeCmd('check_pq_update', { manifestUrl: null });
-        if (upd && typeof upd === 'object') {
-          state.pqUpdate = { ...state.pqUpdate, ...upd };
-        }
+        if (upd && typeof upd === 'object') state.pqUpdate = { ...state.pqUpdate, ...upd };
         renderSettings({ themePref, accentPref });
         syncSidebar();
         showToast(
           state.pqUpdate.update_available && state.pqUpdate.latest_version
-            ? `Доступна версия ${state.pqUpdate.latest_version}`
-            : state.pqUpdate.status_message || 'У вас последняя версия'
+            ? t('toast.updAvail', { ver: state.pqUpdate.latest_version })
+            : state.pqUpdate.status_message || t('toast.updLatest')
         );
       } catch (e) {
-        showToast(`Ошибка проверки обновлений: ${errText(e)}`);
+        showToast(t('err.updCheck', { err: errText(e) }));
       }
       break;
     }
@@ -1038,7 +1052,7 @@ async function runSettingsAction(act, id) {
     case 'inspectUpdate': {
       const pq = state.pqUpdate || {};
       openExportModal(
-        pq.latest_version ? `Обновление ${pq.latest_version}` : 'Проверка PQ-подписи',
+        pq.latest_version ? t('report.pqTitle', { ver: pq.latest_version }) : t('report.pqCheckTitle'),
         formatPqReport(pq)
       );
       break;
@@ -1046,20 +1060,18 @@ async function runSettingsAction(act, id) {
 
     case 'applyUpdate': {
       if (state.applyingUpdate) {
-        showToast('Загрузка и проверка обновления уже выполняется…');
+        showToast(t('toast.updBusy'));
         return;
       }
       state.applyingUpdate = true;
       renderSettings({ themePref, accentPref });
-      showToast('Загрузка и проверка обновления…');
+      showToast(t('toast.updApplying'));
       try {
         const upd = await invokeCmd('apply_pq_update', { manifestUrl: null });
-        if (upd && typeof upd === 'object') {
-          state.pqUpdate = { ...state.pqUpdate, ...upd };
-        }
-        showToast(upd?.status_message || 'Обновление проверено, перезапуск…');
+        if (upd && typeof upd === 'object') state.pqUpdate = { ...state.pqUpdate, ...upd };
+        showToast(upd?.status_message || t('toast.updApplied'));
       } catch (e) {
-        showToast(`Ошибка установки обновления: ${errText(e)}`);
+        showToast(t('err.updApply', { err: errText(e) }));
       } finally {
         state.applyingUpdate = false;
         renderSettings({ themePref, accentPref });
@@ -1079,9 +1091,9 @@ async function runSettingsAction(act, id) {
         }
         applySandboxedThemeLink(true);
         renderSettings({ themePref, accentPref });
-        showToast(res?.message || `Тема применена: ${id}`);
+        showToast(res?.message || t('toast.themeApplied', { id }));
       } catch (e) {
-        showToast(`Ошибка темы: ${errText(e)}`);
+        showToast(t('err.theme', { err: errText(e) }));
       }
       break;
     }
@@ -1097,64 +1109,57 @@ async function runSettingsAction(act, id) {
         }
         applySandboxedThemeLink(true);
         renderSettings({ themePref, accentPref });
-        showToast(res?.message || 'Тема удалена');
+        showToast(res?.message || t('toast.themeDeleted'));
       } catch (e) {
-        showToast(`Ошибка удаления темы: ${errText(e)}`);
+        showToast(t('err.themeDelete', { err: errText(e) }));
       }
       break;
     }
 
     case 'clearData': {
-      askConfirm(
-        'Очистить все данные?',
-        'Будут удалены все подписки, серверы и кэш. Отменить это нельзя',
-        'Очистить',
-        async () => {
-          if (state.status !== 'disconnected') await disconnect(true);
+      askConfirm(t('confirm.clearTitle'), t('confirm.clearDesc'), t('confirm.clearOk'), async () => {
+        if (state.status !== 'disconnected') await disconnect(true);
+        try {
+          const res = await invokeCmd('clear_all_data');
           try {
-            const res = await invokeCmd('clear_all_data');
-            state.pings = {};
-            state.activeSubId = null;
-            state.selectedServerId = null;
-            await hydrateAll();
-            showToast(res?.message || 'Данные очищены');
-          } catch (e) {
-            showToast(`Ошибка очистки: ${errText(e)}`);
-          }
+            localStorage.clear();
+          } catch {}
+          clearAllHwidAllowed();
+          state.pings = {};
+          state.activeSubId = null;
+          state.selectedServerId = null;
+          state.pendingImport = null;
+          state.pendingImportQueue = [];
+          await hydrateAll();
+          showToast(res?.message || t('toast.cleared'));
+        } catch (e) {
+          showToast(t('err.clear', { err: errText(e) }));
         }
-      );
+      });
       break;
     }
 
     case 'resetSettings': {
-      askConfirm(
-        'Сбросить все настройки?',
-        'Все параметры вернутся к значениям по умолчанию. Подписки останутся',
-        'Сбросить',
-        async () => {
-          try {
-            const fresh = await invokeCmd('reset_settings');
-            if (fresh && typeof fresh === 'object') {
-              state.settings = { ...DEFAULT_SETTINGS, ...fresh, rules: state.rules };
-              if (VALID_THEMES.has(state.settings.theme)) {
-                setTheme(state.settings.theme, false);
-              }
-              if (VALID_ACCENTS.has(state.settings.accent)) {
-                setAccent(state.settings.accent, false);
-              }
-            } else {
-              state.settings = { ...DEFAULT_SETTINGS, rules: state.rules };
-            }
-            applySandboxedThemeLink(true);
-            const dash = await invokeCmd('get_dashboard_state').catch(() => null);
-            if (dash) syncFromBackend(dash, null, null, null);
-            renderAll();
-            showToast('Настройки сброшены');
-          } catch (e) {
-            showToast(`Ошибка сброса: ${errText(e)}`);
+      askConfirm(t('confirm.resetTitle'), t('confirm.resetDesc'), t('confirm.resetOk'), async () => {
+        try {
+          const fresh = await invokeCmd('reset_settings');
+          if (fresh && typeof fresh === 'object') {
+            state.settings = { ...DEFAULT_SETTINGS, ...fresh, rules: state.rules };
+            if (VALID_THEMES.has(state.settings.theme)) setTheme(state.settings.theme, false);
+            if (VALID_ACCENTS.has(state.settings.accent)) setAccent(state.settings.accent, false);
+          } else {
+            state.settings = { ...DEFAULT_SETTINGS, rules: state.rules };
           }
+          applyLocale(state.settings.language);
+          applySandboxedThemeLink(true);
+          const dash = await invokeCmd('get_dashboard_state').catch(() => null);
+          if (dash) syncFromBackend(dash, null, null, null);
+          renderAll();
+          showToast(t('toast.resetDone'));
+        } catch (e) {
+          showToast(t('err.reset', { err: errText(e) }));
         }
-      );
+      });
       break;
     }
 
@@ -1181,9 +1186,9 @@ async function runSettingsAction(act, id) {
     case 'openLogs': {
       try {
         const res = await invokeCmd('open_logs_dir');
-        showToast(res?.message || 'Открыта папка с логами');
+        showToast(res?.message || t('toast.logsOpened'));
       } catch (e) {
-        showToast(`Не удалось открыть папку логов: ${errText(e)}`);
+        showToast(t('err.logsOpen', { err: errText(e) }));
       }
       break;
     }
@@ -1191,9 +1196,9 @@ async function runSettingsAction(act, id) {
     case 'viewLogs': {
       try {
         const logs = await invokeCmd('read_recent_logs');
-        openExportModal('Журнал работы', logs || 'Логи пока пусты');
+        openExportModal(t('report.logsTitle'), logs || t('toast.logsEmpty'));
       } catch (e) {
-        showToast(`Не удалось прочитать логи: ${errText(e)}`);
+        showToast(t('err.logsRead', { err: errText(e) }));
       }
       break;
     }
@@ -1201,11 +1206,11 @@ async function runSettingsAction(act, id) {
     case 'copyLogs': {
       try {
         const logs = await invokeCmd('read_recent_logs');
-        const text = logs || 'Логи пока пусты';
-        const ok = await copyToClipboard(text, 'Логи скопированы');
-        if (!ok) openExportModal('Журнал работы', text);
+        const text = logs || t('toast.logsEmpty');
+        const ok = await copyToClipboard(text, t('toast.logsCopied'));
+        if (!ok) openExportModal(t('report.logsTitle'), text);
       } catch (e) {
-        showToast(`Не удалось прочитать логи: ${errText(e)}`);
+        showToast(t('err.logsRead', { err: errText(e) }));
       }
       break;
     }
@@ -1214,22 +1219,22 @@ async function runSettingsAction(act, id) {
       try {
         const report = await invokeCmd('build_diagnostic_report');
         const text = report || '';
-        const ok = await copyToClipboard(text, 'Отчёт для поддержки скопирован (без секретов)');
-        if (!ok && text) openExportModal('Отчёт для поддержки', text);
+        const ok = await copyToClipboard(text, t('toast.diagCopied'));
+        if (!ok && text) openExportModal(t('report.diagTitle'), text);
       } catch (e) {
-        showToast(`Не удалось собрать отчёт: ${errText(e)}`);
+        showToast(t('err.diag', { err: errText(e) }));
       }
       break;
     }
 
     case 'exportConfig': {
       if (isExportBlocked(getActiveSub())) {
-        showToast('Экспорт конфига запрещён политикой подписки');
+        showToast(t('err.exportBlocked'));
         return;
       }
       const srv = getSelectedServer();
       if (!srv) {
-        showToast('Сервер не выбран');
+        showToast(t('err.noServerSelected'));
         return;
       }
       try {
@@ -1237,39 +1242,36 @@ async function runSettingsAction(act, id) {
           profileId: srv.id,
           loglevel: state.settings.logLevel || 'warning',
         });
-        openExportModal(
-          `Конфиг: ${res?.profileName || serverTitle(srv)}`,
-          res?.json || '{}'
-        );
+        openExportModal(t('report.exportTitle', { name: res?.profileName || serverTitle(srv) }), res?.json || '{}');
       } catch (e) {
-        showToast(`Ошибка экспорта: ${errText(e)}`);
+        showToast(t('err.export', { err: errText(e) }));
       }
       break;
     }
 
     case 'repairNet': {
-      showToast('Восстановление сетевых настроек…');
+      showToast(t('toast.repairStart'));
       try {
         const res = await invokeCmd('run_net_heal', { dryRun: false });
-        const summary = res?.summary || 'Прокси, DNS и маршруты сброшены';
+        const summary = res?.summary || t('toast.repairDone');
         showToast(summary);
         if (Array.isArray(res?.actions) && res.actions.length) {
-          openExportModal('Восстановление сети', `${summary}\n\n${res.actions.map((a) => `• ${a}`).join('\n')}`);
+          openExportModal(t('report.repairTitle'), `${summary}\n\n${res.actions.map((a) => `• ${a}`).join('\n')}`);
         }
         await pollTelemetry();
       } catch (e) {
-        showToast(`Ошибка восстановления сети: ${errText(e)}`);
+        showToast(t('err.repair', { err: errText(e) }));
       }
       break;
     }
 
     case 'stressTest': {
-      showToast('Запуск проверки устойчивости…');
+      showToast(t('toast.stressStart'));
       try {
         const res = await invokeCmd('run_resilience_check');
-        showToast(res?.message || 'Проверка устойчивости завершена');
+        showToast(res?.message || t('toast.stressDone'));
       } catch (e) {
-        showToast(`Ошибка проверки: ${errText(e)}`);
+        showToast(t('err.stress', { err: errText(e) }));
       }
       break;
     }
@@ -1306,13 +1308,16 @@ function bindEvents() {
   });
 
   $('#sidebarKillSwitch')?.addEventListener('click', () => {
-    setSetting('killSwitch', !state.settings.killSwitch);
+    void setSetting('killSwitch', !state.settings.killSwitch);
+  });
+  $('#quickRuBypassBtn')?.addEventListener('click', () => {
+    void toggleQuickRuBypass();
   });
   $$('.mode-switch [data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.mode;
       if (!next || state.settings.mode === next) return;
-      setSetting('mode', next);
+      void setSetting('mode', next);
     });
   });
 
@@ -1353,13 +1358,14 @@ function bindEvents() {
   })();
 
   $('#btn-ks-reconnect')?.addEventListener('click', () => {
-    startConnect();
+    void startConnect();
   });
   $('#btn-ks-unlock')?.addEventListener('click', () => {
-    disconnect();
+    void disconnect();
   });
 
   $('#connectBtn')?.addEventListener('click', () => {
+    if (state.switchingServer) return;
     const sub = getActiveSub();
     const srv = getSelectedServer();
     if (!srv) {
@@ -1367,15 +1373,12 @@ function bindEvents() {
       return;
     }
     if (state.status === 'error' && isExpired(sub) && sub.renewUrl) {
-      openExternal(sub.renewUrl, 'Продление');
+      void openExternal(sub.renewUrl, t('report.extRenew'));
       return;
     }
     if (
       (state.status === 'error' || state.status === 'disconnected') &&
-      sub &&
-      sub.hwid &&
-      !sub.hwidAllowed &&
-      realServers(sub).length === 0
+      sub && sub.hwid && !sub.hwidAllowed && realServers(sub).length === 0
     ) {
       askHwid(sub);
       return;
@@ -1385,13 +1388,14 @@ function bindEvents() {
       return;
     }
     if (state.status === 'disconnected' || state.status === 'error') {
-      startConnect();
+      void startConnect();
     } else {
-      disconnect();
+      void disconnect();
     }
   });
 
   $('#fastestBtn')?.addEventListener('click', () => {
+    if (state.switchingServer) return;
     const sub = getActiveSub();
     const reals = realServers(sub);
     if (!reals.length) return;
@@ -1403,9 +1407,9 @@ function bindEvents() {
     const prevServerId = state.selectedServerId;
     state.selectedServerId = best.id;
     if (state.status === 'connected') {
-      startConnect({ switching: true, prevServerId });
+      void startConnect({ switching: true, prevServerId });
     } else if (state.status === 'connecting') {
-      startConnect();
+      void startConnect();
     } else {
       if (state.status === 'error') {
         state.status = 'disconnected';
@@ -1414,8 +1418,8 @@ function bindEvents() {
       renderConnectCard();
       showToast(
         typeof best.ping === 'number'
-          ? `Быстрейший: ${best.country} · ${best.ping} мс`
-          : `Выбран: ${best.country}`
+          ? t('toast.fastestPicked', { name: best.country, ping: best.ping })
+          : t('toast.selected', { name: best.country })
       );
     }
     renderSubscriptionsUI(connectHandlers);
@@ -1425,9 +1429,7 @@ function bindEvents() {
     if ($('#subMenu')?.classList.contains('open')) closeSubMenu();
     else openSubMenu(connectHandlers);
   });
-  $('#subMenuSearch')?.addEventListener('input', () => {
-    renderSubMenu(connectHandlers);
-  });
+  $('#subMenuSearch')?.addEventListener('input', () => renderSubMenu(connectHandlers));
   $('#subMenuSearch')?.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -1470,8 +1472,8 @@ function bindEvents() {
     state.sort = order[(order.indexOf(state.sort) + 1) % order.length];
     renderSubscriptionsUI(connectHandlers);
   });
-  $('#pingRefreshBtn')?.addEventListener('click', () => runPingServers());
-  $('#subRefreshBtn')?.addEventListener('click', () => refreshAllSubscriptions());
+  $('#pingRefreshBtn')?.addEventListener('click', () => void runPingServers());
+  $('#subRefreshBtn')?.addEventListener('click', () => void refreshAllSubscriptions());
 
   [$('#addSubInlineBtn'), $('#addSubPageBtn'), $('#mobileAddSubBtn')].forEach((btn) => {
     btn?.addEventListener('click', openAddSub);
@@ -1485,10 +1487,10 @@ function bindEvents() {
         if (inp) inp.value = text.trim();
         setAddSubError('');
       } else {
-        showToast('Буфер обмена пуст');
+        showToast(t('err.clipboardEmpty'));
       }
     } catch {
-      showToast('Нет доступа к буферу — вставьте вручную (Ctrl+V)');
+      showToast(t('err.clipboardManual'));
     }
     $('#subUrlInput')?.focus();
   });
@@ -1498,14 +1500,18 @@ function bindEvents() {
     const raw = $('#subUrlInput')?.value || '';
     const parsed = parseAddInput(raw);
     if (!parsed) {
-      setAddSubError('Не похоже на ссылку подписки или профиля');
+      setAddSubError(t('err.badSubLink'));
       $('#subUrlInput')?.focus();
       return;
     }
 
     if (parsed.kind === 'uri') {
       try {
-        state.pendingImport = parseUriPreview(parsed.raw);
+        const preview = await invokeCmd('preview_import_uri', { raw: parsed.raw });
+        if (!enqueuePendingImport(preview)) {
+          setAddSubError(t('err.badUrl'));
+          return;
+        }
         closeModal('addSubModal');
         renderPendingImport();
       } catch (err) {
@@ -1518,33 +1524,30 @@ function bindEvents() {
     const prevTags = new Set(state.subscriptions.map((s) => s.tag));
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Загружаем…';
+      submitBtn.textContent = t('common.adding');
     }
     try {
       const res = await invokeCmd('import_subscription', { url: parsed.url, hwid: null });
       if (res && res.ok === false) {
-        setAddSubError(errText(res.message || 'Не удалось загрузить подписку', 'sub'));
+        setAddSubError(errText(res.message || t('err.generic'), 'sub'));
         return;
       }
       closeModal('addSubModal');
       await refreshSubAndDash();
-      const added = state.subscriptions.find((s) => !s.standalone && !prevTags.has(s.tag))
-        || state.subscriptions.find((s) => !s.standalone && s.hwid && !s.hwidAllowed);
+      const added = state.subscriptions.find((s) => !s.standalone && !prevTags.has(s.tag));
       if (added) {
         state.activeSubId = added.id;
         state.selectedServerId = realServers(added)[0]?.id ?? added.servers[0]?.id ?? null;
         renderAll();
         if (added.hwid && !added.hwidAllowed) {
-          showToast(`Подписка «${added.name}» добавлена — подтвердите устройство`);
+          showToast(t('toast.subAddedHwid', { name: added.name }));
           askHwid(added);
         } else {
-          showToast(`Подписка «${added.name}» добавлена · ${serverCountLabel(added)}`);
-          if (realServers(added).length > 0) {
-            void runPingServers({ silent: true, force: true });
-          }
+          showToast(t('toast.subAddedCount', { name: added.name, count: serverCountLabel(added) }));
+          if (realServers(added).length > 0) void runPingServers({ silent: true, force: true });
         }
       } else {
-        showToast('Подписка добавлена');
+        showToast(t('toast.subAdded'));
         void runPingServers({ silent: true, force: true });
       }
     } catch (err) {
@@ -1552,7 +1555,7 @@ function bindEvents() {
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Добавить';
+        submitBtn.textContent = t('common.add');
       }
     }
   });
@@ -1565,25 +1568,28 @@ function bindEvents() {
     const sub = state.subscriptions.find((s) => s.id === id);
     closeModal('removeSubModal');
     if (!sub || sub.standalone) return;
-    if (state.activeSubId === sub.id && state.status !== 'disconnected') {
-      await disconnect(true);
-    }
+    if (state.activeSubId === sub.id && state.status !== 'disconnected') await disconnect(true);
     try {
       const res = await invokeCmd('delete_subscription', { tag: sub.tag });
+      clearHwidAllowed(sub.tag);
       state.pendingRemoveSubId = null;
       await refreshSubAndDash();
-      showToast(res?.message || `Подписка «${sub.name}» удалена`);
+      showToast(res?.message || t('toast.subDeleted', { name: sub.name }));
     } catch (e) {
-      showToast(`Ошибка удаления: ${errText(e)}`);
+      showToast(t('err.deleteSub', { err: errText(e) }));
     }
   });
 
+  $('#hwidResetBtn')?.addEventListener('click', () => {
+    if (pendingHwidResetUrl) void openExternal(pendingHwidResetUrl, t('report.extDevices'));
+  });
   $('#hwidAllowBtn')?.addEventListener('click', async () => {
     const sub = state.subscriptions.find((s) => s.id === state.pendingHwidSubId);
     closeModal('hwidModal');
     state.pendingHwidSubId = null;
+    pendingHwidResetUrl = '';
     if (!sub || sub.standalone) return;
-    showToast('Привязываем устройство и загружаем серверы…');
+    showToast(t('toast.hwidBinding'));
     try {
       await invokeCmd('allow_subscription_hwid', { tag: sub.tag });
       markHwidAllowed(sub.tag, true);
@@ -1596,21 +1602,18 @@ function bindEvents() {
       const cnt = realServers(updated).length;
       showToast(
         cnt > 0
-          ? `Готово! Загружено ${serverCountLabel(updated)} для «${updated.name}»`
-          : `Устройство привязано для «${updated.name}»`
+          ? t('toast.hwidBoundCount', { count: serverCountLabel(updated), name: updated.name })
+          : t('toast.hwidBound', { name: updated.name })
       );
-      if (cnt > 0) {
-        void runPingServers({ silent: true, force: true });
-      }
-      if (state.status === 'error' && sub.id === state.activeSubId) {
-        startConnect();
-      }
+      if (cnt > 0) void runPingServers({ silent: true, force: true });
+      if (state.status === 'error' && sub.id === state.activeSubId) void startConnect();
     } catch (e) {
-      showToast(`Не удалось привязать устройство: ${errText(e, 'sub')}`);
+      showToast(t('err.hwidBind', { err: errText(e, 'sub') }));
     }
   });
   $('#hwidLaterBtn')?.addEventListener('click', () => {
     state.pendingHwidSubId = null;
+    pendingHwidResetUrl = '';
     closeModal('hwidModal');
   });
 
@@ -1623,28 +1626,29 @@ function bindEvents() {
 
   $('#exportCopyBtn')?.addEventListener('click', () => {
     const text = $('#exportModalBody')?.textContent || '';
-    copyToClipboard(text, 'Скопировано в буфер обмена');
+    void copyToClipboard(text, t('common.copied'));
   });
 
   $('#btn-import-cancel')?.addEventListener('click', () => {
-    state.pendingImport = null;
+    advancePendingImport();
     renderPendingImport();
-    invokeCmd('take_pending_import').catch(() => {});
-    showToast('Импорт отклонён');
+    showToast(t('toast.importRejected'));
   });
   $('#btn-import-confirm')?.addEventListener('click', async () => {
     const imp = state.pendingImport;
-    state.pendingImport = null;
+    advancePendingImport();
     renderPendingImport();
-    if (!imp || !imp.raw_uri) return;
+    if (!imp) return;
+    const payload = imp.pendingId
+      ? { pendingId: imp.pendingId }
+      : { rawUri: imp.rawPreview || imp.raw_uri };
     try {
-      const res = await invokeCmd('confirm_import_uri', { uri: imp.raw_uri });
+      const res = await invokeCmd('confirm_import_uri', payload);
       await refreshSubAndDash();
-      showToast(`Добавлено: ${res?.name || imp.name || 'сервер'}`);
+      showToast(t('toast.importAdded', { name: res?.name || imp.name || t('common.server') }));
       void runPingServers({ silent: true, force: true });
     } catch (e) {
-      invokeCmd('take_pending_import').catch(() => {});
-      showToast(`Не удалось добавить: ${errText(e)}`);
+      showToast(t('err.importAdd', { err: errText(e) }));
     }
   });
 
@@ -1652,6 +1656,7 @@ function bindEvents() {
     btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
   });
   $$('.modal-backdrop').forEach((backdrop) => {
+    if (backdrop.id === 'hwidModal') return;
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) backdrop.classList.remove('open');
     });
@@ -1674,22 +1679,22 @@ function bindEvents() {
       return;
     }
     if (target.classList.contains('switch') && target.dataset.key) {
-      setSetting(target.dataset.key, !state.settings[target.dataset.key]);
+      void setSetting(target.dataset.key, !state.settings[target.dataset.key]);
       return;
     }
     if (target.classList.contains('is-toggle')) {
       const sw = target.querySelector('.switch');
       if (sw && !sw.disabled && sw.dataset.key) {
-        setSetting(sw.dataset.key, !state.settings[sw.dataset.key]);
+        void setSetting(sw.dataset.key, !state.settings[sw.dataset.key]);
       }
       return;
     }
     if (target.classList.contains('seg-btn') && target.dataset.key) {
-      setSetting(target.dataset.key, target.dataset.val);
+      void setSetting(target.dataset.key, target.dataset.val);
       return;
     }
     if (target.dataset.act) {
-      runSettingsAction(target.dataset.act, target.dataset.id);
+      void runSettingsAction(target.dataset.act, target.dataset.id);
     }
   });
 
@@ -1719,11 +1724,11 @@ function bindEvents() {
       const max = Number(node.max);
       let err = '';
       if (!Number.isFinite(n) || n < min || n > max) {
-        err = `Допустимо от ${min} до ${max}`;
+        err = t('err.range', { min, max });
       } else if (key === 'socksPort' && n === S.httpPort) {
-        err = 'Порт уже занят HTTP';
+        err = t('err.portUsedHttp');
       } else if (key === 'httpPort' && n === S.socksPort) {
-        err = 'Порт уже занят SOCKS5';
+        err = t('err.portUsedSocks');
       }
       node.classList.toggle('invalid', Boolean(err));
       if (err) {
@@ -1738,12 +1743,10 @@ function bindEvents() {
     const saved = await persistSettings();
     if (!saved) {
       S[key] = prev;
-      renderSettings({ themePref, accentPref });
-      renderConnectCard();
-      syncSidebar();
+      renderAll();
       return;
     }
-    showToast('Сохранено');
+    showToast(t('common.saved'));
     if (key === 'balancer') {
       renderSubscriptionsUI(connectHandlers);
       renderConnectCard();
@@ -1769,12 +1772,11 @@ function bindEvents() {
     if (e.key === 'Escape') {
       const impModal = $('#hpw-import-confirm');
       if (impModal && !impModal.hidden) {
-        state.pendingImport = null;
+        advancePendingImport();
         renderPendingImport();
-        invokeCmd('take_pending_import').catch(() => {});
         return;
       }
-      const openBackdrop = document.querySelector('.modal-backdrop.open');
+      const openBackdrop = document.querySelector('.modal-backdrop.open:not(#hwidModal)');
       if (openBackdrop) {
         openBackdrop.classList.remove('open');
       } else if ($('#subMenu')?.classList.contains('open')) {
@@ -1788,27 +1790,23 @@ function bindEvents() {
 }
 
 async function boot() {
+  applyLocale(state.settings.language);
   bindEvents();
   renderAll();
 
   const onDeepLink = (payload) => {
-    if (payload && payload.raw_uri) {
-      state.pendingImport = payload;
+    if (enqueuePendingImport(payload)) {
       renderPendingImport();
-      invokeCmd('take_pending_import').catch(() => {});
     }
+    invokeCmd('take_pending_import').catch(() => {});
   };
-  await Promise.allSettled([
-    listenEvent('hpw:pending-import', onDeepLink),
-    listenEvent('hpw://pending-import', onDeepLink),
-  ]);
+  await listenEvent('hpw:pending-import', onDeepLink);
 
   await hydrateAll({ checkUpdate: true });
 
   try {
     const pending = await invokeCmd('take_pending_import');
-    if (pending && pending.raw_uri) {
-      state.pendingImport = pending;
+    if (enqueuePendingImport(pending)) {
       renderPendingImport();
     }
   } catch {}
@@ -1823,7 +1821,7 @@ async function boot() {
     state.status === 'disconnected' &&
     !connectError(getSelectedServer(), getActiveSub())
   ) {
-    startConnect();
+    void startConnect();
   }
 
   const activeSub = getActiveSub();

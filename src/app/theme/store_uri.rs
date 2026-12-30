@@ -24,6 +24,7 @@ pub fn parse_theme_uri(uri: &str) -> Result<(&str, &str), ThemeError> {
     {
         return Err(ThemeError::InvalidAssetName("unsafe uri path"));
     }
+    let _ = parse_rel_path(rel)?;
     Ok((theme_id, rel))
 }
 

@@ -10,7 +10,7 @@ use crate::storage::store::profile_codec::{decode_profile, encode_profile};
 use crate::storage::store::settings::AppSettings;
 use crate::storage::store::settings_v2::AppSettingsV2;
 use crate::storage::store::sub_codec::{
-    decode_subscription, encode_subscription, SubscriptionEntry,
+    decode_subscription, try_encode_subscription, SubscriptionEntry,
 };
 use crate::storage::StorageError;
 
@@ -21,22 +21,26 @@ pub struct ProfileStore {
     pub(super) subscriptions: BTreeMap<String, SubscriptionEntry>,
     pub(super) settings: AppSettings,
     pub(super) settings_v2: Option<AppSettingsV2>,
+    pub(super) unknown_records: Vec<(u16, u64, Vec<u8>)>,
 }
 
 impl ProfileStore {
     /// Opens or creates a profile WAL at `path` and replays live state.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let mut wal = WalFile::open(path)?;
-        let mut profiles = BTreeMap::new();
+        let mut profiles: BTreeMap<String, ServerProfile> = BTreeMap::new();
         let mut subscriptions = BTreeMap::new();
         let mut settings = AppSettings::default();
         let mut settings_v2 = None;
+        let mut unknown_records = Vec::new();
 
         for rec in wal.replay()? {
             match rec.kind {
                 kind::PROFILE_PUT => {
                     let p = decode_profile(&rec.payload)?;
-                    profiles.insert(p.id.clone(), p);
+                    if let Some(mut old) = profiles.insert(p.id.clone(), p) {
+                        old.zeroize_secrets();
+                    }
                 }
                 kind::PROFILE_DEL => {
                     let id = decode_tombstone(&rec.payload)?;
@@ -52,19 +56,17 @@ impl ProfileStore {
                     let tag = decode_tombstone(&rec.payload)?;
                     subscriptions.remove(&tag);
                 }
-                kind::SETTINGS => {
-                    settings = AppSettings::decode(&rec.payload)?;
-                }
+                kind::SETTINGS => settings = AppSettings::decode(&rec.payload)?,
                 kind::SETTINGS_V2 => {
                     let mut v2 = AppSettingsV2::decode(&rec.payload)?;
                     v2.v2_persisted = true;
                     settings_v2 = Some(v2);
                 }
-                _ => {}
+                other => unknown_records.push((other, rec.seq, rec.payload)),
             }
         }
 
-        Ok(Self { wal, profiles, subscriptions, settings, settings_v2 })
+        Ok(Self { wal, profiles, subscriptions, settings, settings_v2, unknown_records })
     }
 
     /// Inserts or updates a server profile, auto-finalizing its `id` if empty.
@@ -75,7 +77,9 @@ impl ProfileStore {
         let payload = encode_profile(&profile)?;
         self.wal.append(kind::PROFILE_PUT, &payload)?;
         let id = profile.id.clone();
-        self.profiles.insert(id.clone(), profile);
+        if let Some(mut old) = self.profiles.insert(id.clone(), profile) {
+            old.zeroize_secrets();
+        }
         Ok(id)
     }
 
@@ -86,12 +90,9 @@ impl ProfileStore {
 
     /// Looks up a profile by exact `id` or case-insensitive display `name` (tag).
     pub fn find_by_tag(&self, tag: &str) -> Option<&ServerProfile> {
-        if let Some(p) = self.profiles.get(tag) {
-            return Some(p);
-        }
         self.profiles
-            .values()
-            .find(|p| p.name.eq_ignore_ascii_case(tag))
+            .get(tag)
+            .or_else(|| self.profiles.values().find(|p| p.name.eq_ignore_ascii_case(tag)))
     }
 
     /// Returns all stored profiles in deterministic ID order.
@@ -99,19 +100,22 @@ impl ProfileStore {
         self.profiles.values().collect()
     }
 
-    /// Deletes a profile by `id`, persisting a tombstone and zeroizing in-memory secrets.
+    /// Persists a tombstone before removing a profile and zeroizing in-memory secrets.
     pub fn remove_profile(&mut self, id: &str) -> Result<bool, StorageError> {
-        let Some(mut removed) = self.profiles.remove(id) else {
+        if !self.profiles.contains_key(id) {
             return Ok(false);
-        };
-        removed.zeroize_secrets();
+        }
         self.wal.append(kind::PROFILE_DEL, id.as_bytes())?;
+        if let Some(mut removed) = self.profiles.remove(id) {
+            removed.zeroize_secrets();
+        }
         Ok(true)
     }
 
-    /// Atomically compacts the WAL so only live profiles, subscriptions, and settings remain.
+    /// Atomically compacts the WAL, retaining live records and unknown future kinds.
     pub fn compact(&mut self) -> Result<(), StorageError> {
-        let mut live = Vec::with_capacity(self.profiles.len() + self.subscriptions.len() + 2);
+        let cap = self.profiles.len() + self.subscriptions.len() + self.unknown_records.len() + 2;
+        let mut live = Vec::with_capacity(cap);
         live.push((kind::SETTINGS, self.settings.encode()?));
         if let Some(ref v2) = self.settings_v2 {
             live.push((kind::SETTINGS_V2, v2.encode()?));
@@ -120,7 +124,10 @@ impl ProfileStore {
             live.push((kind::PROFILE_PUT, encode_profile(p)?));
         }
         for sub in self.subscriptions.values() {
-            live.push((kind::SUBSCRIPTION_PUT, encode_subscription(sub)));
+            live.push((kind::SUBSCRIPTION_PUT, try_encode_subscription(sub)?));
+        }
+        for (k, _seq, payload) in &self.unknown_records {
+            live.push((*k, payload.clone()));
         }
         self.wal.compact(&live)
     }

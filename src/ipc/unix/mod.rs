@@ -10,7 +10,7 @@ mod path_util;
 pub mod peer_cred;
 mod peer_path;
 pub mod server;
-mod server_fs;
+pub(crate) mod server_fs;
 
 #[cfg(test)]
 mod tests;

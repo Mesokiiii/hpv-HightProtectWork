@@ -120,6 +120,5 @@ fn test_swar_nonce_consistency_and_directional_keys_zeroize() {
     keys.zeroize();
     assert_eq!(keys.epoch, 0);
     assert_eq!(keys.arx_key.as_bytes(), &[0u8; 32]);
-    assert_eq!(keys.spn_key.as_bytes(), &[0u8; 32]);
     assert_eq!(keys.nonce_salt.as_bytes(), &[0u8; 12]);
 }

@@ -86,6 +86,10 @@ impl TimerSlab {
             self.free_head = self.nodes[idx as usize].next;
             idx
         } else {
+            assert!(
+                self.nodes.len() < NONE_IDX as usize,
+                "TimerSlab exceeded maximum capacity (u32::MAX - 1)"
+            );
             let idx = self.nodes.len() as u32;
             self.nodes.push(TimerNode::vacant(NONE_IDX));
             idx

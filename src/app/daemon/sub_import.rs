@@ -1,5 +1,6 @@
 //! HTTPS and `newhpw://crypt1/` subscription import and WAL persistence.
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::sub_failover::{compute_stable_sub_id, fetch_with_failover};
@@ -32,19 +33,23 @@ impl DaemonController {
         fetched.meta.sync_legacy_policy_bits();
 
         let sub_id = compute_stable_sub_id(&primary_url, &fetched.meta);
-        let tag = fetched.meta.display_title().unwrap_or(&primary_url).to_string();
-        if !fetched.profiles.is_empty() {
-            let stale_ids: Vec<String> = self.profiles.list_profiles().into_iter()
-                .filter(|p| p.get_extra("sub_id") == Some(sub_id.as_str()))
-                .map(|p| p.id.clone()).collect();
-            for id in stale_ids { let _ = self.profiles.remove_profile(&id); }
-        }
+        let tag = fetched.meta.display_title().map(str::to_owned).unwrap_or_else(|| sub_id.clone());
+        let old_ids: Vec<String> = self.profiles.list_profiles().into_iter()
+            .filter(|p| p.get_extra("sub_id") == Some(sub_id.as_str()))
+            .map(|p| p.id.clone()).collect();
+        let mut kept_ids = HashSet::with_capacity(fetched.profiles.len());
         let mut count = 0usize;
         for mut profile in fetched.profiles {
             profile.push_extra("sub_id", sub_id.clone());
             profile.push_extra("sub_tag", tag.clone());
-            self.profiles.upsert_profile(profile).map_err(|e| e.to_string())?;
+            let id = self.profiles.upsert_profile(profile).map_err(|e| e.to_string())?;
+            kept_ids.insert(id);
             count += 1;
+        }
+        if count > 0 {
+            for id in old_ids {
+                if !kept_ids.contains(&id) { let _ = self.profiles.remove_profile(&id); }
+            }
         }
         self.profiles.upsert_subscription(tag.clone(), &primary_url, fetched.meta.clone())
             .map_err(|e| e.to_string())?;

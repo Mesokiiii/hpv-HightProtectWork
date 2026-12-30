@@ -5,7 +5,7 @@
 
 use crate::ipc::IpcError;
 
-pub use super::json_parse::parse_json;
+pub use super::json_parse::{parse_json, MAX_JSON_NODES};
 pub use super::json_ser::{to_json_string, try_to_json_string};
 
 /// Maximum permitted container nesting depth for JSON arrays and objects.

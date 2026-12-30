@@ -1,28 +1,34 @@
 //! Standalone Post-Quantum Hybrid Tunnel Server (`--serve`) and profile CLI executors.
 
-use std::{io::{ErrorKind, Read, Write}, net::TcpListener, thread, time::Duration};
+use std::{io::{ErrorKind, Read, Write}, net::TcpListener, sync::{atomic::{AtomicUsize, Ordering}, Arc}, thread, time::Duration};
 
 use super::args::CliCommand;
+use super::hex_util::parse_hex_exact;
 use crate::app::daemon::service::default_data_dir;
-use crate::lowlevel::zeroize_bytes;
+use crate::lowlevel::{memory::Zeroize, zeroize_bytes};
 use crate::net::tunnel::{transport::{MuxCmd, MuxHeader, PqTunnelStream}, TunnelError};
 use crate::storage::{config_gen::generate_xray_config_with_loglevel, ProfileStore};
 
-/// Parses a 64-character hex string (optional `0x` prefix) into a 256-bit PSK.
-pub fn parse_psk_hex(raw: &str) -> Result<[u8; 32], String> {
-    let t = raw.trim();
-    let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-    if hex.len() != 64 { return Err(format!("PSK must be 64 hex chars (32 bytes), got {}", hex.len())); }
-    let nib = |b: u8| match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(format!("invalid hex byte 0x{b:02x} in PSK")),
-    };
-    let (mut out, b) = ([0u8; 32], hex.as_bytes());
-    for i in 0..32 { out[i] = (nib(b[2 * i])? << 4) | nib(b[2 * i + 1])?; }
-    Ok(out)
+const MAX_CONCURRENT_CONNS: usize = 64;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); } }
+
+fn try_acquire_conn(active: &Arc<AtomicUsize>) -> Option<ConnGuard> {
+    let mut cur = active.load(Ordering::Acquire);
+    while cur < MAX_CONCURRENT_CONNS {
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ConnGuard(Arc::clone(active))),
+            Err(next) => cur = next,
+        }
+    }
+    None
 }
+
+/// Parses a 64-character hex string (optional `0x` prefix) into a 256-bit PSK.
+pub fn parse_psk_hex(raw: &str) -> Result<[u8; 32], String> { parse_hex_exact::<32>(raw, "PSK") }
 
 /// Serves multiplexed and raw padded echo frames on an established `PqTunnelStream`.
 pub fn serve_pq_session<S: Read + Write>(tunnel: &mut PqTunnelStream<S>) -> Result<u64, TunnelError> {
@@ -31,8 +37,7 @@ pub fn serve_pq_session<S: Read + Write>(tunnel: &mut PqTunnelStream<S>) -> Resu
         let raw = match tunnel.recv_padded() {
             Ok(data) => data,
             Err(TunnelError::UnexpectedEof) => break,
-            Err(TunnelError::Io(e))
-                if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => break,
+            Err(TunnelError::Io(e)) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => break,
             Err(err) => return Err(err),
         };
         match MuxHeader::decode_frame(&raw) {
@@ -43,35 +48,34 @@ pub fn serve_pq_session<S: Read + Write>(tunnel: &mut PqTunnelStream<S>) -> Resu
             },
             Err(_) => tunnel.send_padded(&raw)?,
         }
-        tunnel.flush()?;
-        frames = frames.saturating_add(1);
+        tunnel.flush()?; frames = frames.saturating_add(1);
     }
     Ok(frames)
 }
 
-/// Runs a real Post-Quantum Hybrid Tunnel Server (`TcpListener` + `accept_handshake`).
-pub fn run_serve(bind_addr: &str, psk_hex: &str) -> i32 {
-    let mut psk = match parse_psk_hex(psk_hex) {
-        Ok(k) => k,
-        Err(err) => { eprintln!("serve PSK error: {err}"); return 2; }
-    };
+/// Runs a bounded Post-Quantum Hybrid Tunnel Server (`HPW_PSK` env fallback supported).
+pub fn run_serve(bind_addr: &str, psk_arg: Option<&str>) -> i32 {
+    let mut psk = match resolve_psk(psk_arg) { Ok(k) => k, Err(e) => { eprintln!("serve PSK error: {e}"); return 2; } };
     let listener = match TcpListener::bind(bind_addr) {
         Ok(l) => l,
-        Err(err) => { zeroize_bytes(&mut psk); eprintln!("serve bind error on '{bind_addr}': {err}"); return 1; }
+        Err(e) => { zeroize_bytes(&mut psk); eprintln!("serve bind error on '{bind_addr}': {e}"); return 1; }
     };
     let local = listener.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| bind_addr.into());
-    println!("[pq-server] listening on {local} (X25519+ML-KEM-1024+Dual-AEAD; mux/echo ready)");
+    println!("[pq-server] listening on {local} (max_conns={MAX_CONCURRENT_CONNS}, idle={}s)", IDLE_READ_TIMEOUT.as_secs());
+    let active = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { eprintln!("[pq-server] accept error"); continue; };
+        let Some(guard) = try_acquire_conn(&active) else { eprintln!("[pq-server] limit reached ({MAX_CONCURRENT_CONNS})"); continue; };
         let (peer, mut peer_psk) = (stream.peer_addr().ok(), psk);
         thread::spawn(move || {
+            let _guard = guard;
             let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+            let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
             let hs = PqTunnelStream::accept_handshake(stream, &peer_psk);
             zeroize_bytes(&mut peer_psk);
             match hs {
                 Ok(mut tunnel) => {
-                    let _ = tunnel.inner().set_read_timeout(None);
+                    let _ = tunnel.inner().set_read_timeout(Some(IDLE_READ_TIMEOUT));
                     println!("[pq-server] peer {peer:?} authenticated (epoch={})", tunnel.tx_epoch());
                     if let Err(err) = serve_pq_session(&mut tunnel) { eprintln!("[pq-server] peer {peer:?} closed: {err}"); }
                 }
@@ -81,6 +85,17 @@ pub fn run_serve(bind_addr: &str, psk_hex: &str) -> i32 {
     }
     zeroize_bytes(&mut psk);
     0
+}
+
+fn resolve_psk(psk_arg: Option<&str>) -> Result<[u8; 32], String> {
+    if let Some(arg) = psk_arg {
+        eprintln!("[pq-server] warning: PSK on argv is visible in process listings; prefer HPW_PSK env");
+        return parse_psk_hex(arg);
+    }
+    let env_val = std::env::var("HPW_PSK").map_err(|_| "missing PSK (pass <psk_hex> or set HPW_PSK)".to_owned())?;
+    let res = parse_psk_hex(&env_val);
+    env_val.into_bytes().zeroize();
+    res
 }
 
 /// Parses `<profile_id> [--socks-port <u16>] [--http-port <u16>] [--loglevel <level>]`.
@@ -120,14 +135,10 @@ fn parse_lvl(raw: &str) -> Result<String, String> {
 
 /// Prints sanitized `xray.json` configuration for a stored profile ID or display name.
 pub fn run_export_xray(profile_id: &str, socks_port: u16, http_port: u16, loglevel: &str) -> i32 {
-    let store = match ProfileStore::open(&default_data_dir().join("profiles.wal")) {
-        Ok(s) => s,
-        Err(err) => { eprintln!("export-xray store error: {err}"); return 1; }
-    };
-    let Some(profile) = store.find_by_tag(profile_id) else {
-        eprintln!("profile '{profile_id}' not found (use --list to inspect stored IDs)");
-        return 1;
-    };
+    let wal = default_data_dir().join("profiles.wal");
+    if !wal.exists() { eprintln!("no profiles stored yet (missing {})", wal.display()); return 1; }
+    let store = match ProfileStore::open(&wal) { Ok(s) => s, Err(e) => { eprintln!("export-xray store error: {e}"); return 1; } };
+    let Some(profile) = store.find_by_tag(profile_id) else { eprintln!("profile '{profile_id}' not found"); return 1; };
     let mut settings = store.settings().clone();
     (settings.socks_port, settings.http_port) = (socks_port, http_port);
     match generate_xray_config_with_loglevel(profile, &settings, &[], loglevel) {

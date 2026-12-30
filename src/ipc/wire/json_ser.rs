@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::ipc::IpcError;
 
 use super::json_mini::{JsonVal, MAX_JSON_DEPTH};
+use super::json_num::validate_rfc8259_number;
 use super::json_str::push_escaped_str;
 
 /// Serializes `val` into compact JSON, returning an error if nesting exceeds
@@ -38,7 +39,10 @@ fn write_val(val: &JsonVal, depth: usize, out: &mut String) -> Result<(), IpcErr
         JsonVal::Int(n) => {
             let _ = write!(out, "{n}");
         }
-        JsonVal::Float(s) => out.push_str(s),
+        JsonVal::Float(s) => {
+            let _ = validate_rfc8259_number(s)?;
+            out.push_str(s);
+        }
         JsonVal::Str(s) => push_escaped_str(out, s),
         JsonVal::Array(items) => {
             let next = depth + 1;
@@ -100,7 +104,9 @@ fn write_val_clamped(val: &JsonVal, depth: usize, out: &mut String) {
         }
         JsonVal::Array(_) | JsonVal::Object(_) => out.push_str("null"),
         other => {
-            let _ = write_val(other, depth, out);
+            if write_val(other, depth, out).is_err() {
+                out.push_str("null");
+            }
         }
     }
 }

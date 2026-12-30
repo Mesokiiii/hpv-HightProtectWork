@@ -65,10 +65,9 @@ fn ct_swap_pair(x2: &mut Fe, x3: &mut Fe, z2: &mut Fe, z3: &mut Fe, choice: u8) 
 fn ladder_portable<const BASEPOINT: bool>(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
     let mut k = clamp_scalar(scalar);
     let x_1 = Fe::from_bytes(u_coord);
-    let mut x_2 = Fe::ONE;
-    let mut z_2 = Fe::ZERO;
-    let mut x_3 = x_1;
-    let mut z_3 = Fe::ONE;
+    let (mut x_2, mut z_2, mut x_3, mut z_3) = (Fe::ONE, Fe::ZERO, x_1, Fe::ONE);
+    let (mut a, mut aa, mut b, mut bb, mut e) = (Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO);
+    let (mut c, mut d, mut da, mut cb, mut diff_sq) = (Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO);
     let mut swap: u8 = 0;
 
     let mut t: usize = 255;
@@ -79,23 +78,19 @@ fn ladder_portable<const BASEPOINT: bool>(scalar: &[u8; 32], u_coord: &[u8; 32])
         ct_swap_pair(&mut x_2, &mut x_3, &mut z_2, &mut z_3, swap);
         swap = k_t;
 
-        let a = add_lazy(&x_2, &z_2);
-        let aa = a.square();
-        let b = sub_lazy(&x_2, &z_2);
-        let bb = b.square();
-        let e = sub_lazy(&aa, &bb);
-        let c = add_lazy(&x_3, &z_3);
-        let d = sub_lazy(&x_3, &z_3);
-        let da = d.mul(&a);
-        let cb = c.mul(&b);
+        a = add_lazy(&x_2, &z_2);
+        aa = a.square();
+        b = sub_lazy(&x_2, &z_2);
+        bb = b.square();
+        e = sub_lazy(&aa, &bb);
+        c = add_lazy(&x_3, &z_3);
+        d = sub_lazy(&x_3, &z_3);
+        da = d.mul(&a);
+        cb = c.mul(&b);
 
         x_3 = add_lazy(&da, &cb).square();
-        let diff_sq = sub_lazy(&da, &cb).square();
-        z_3 = if BASEPOINT {
-            diff_sq.mul_small(9)
-        } else {
-            x_1.mul(&diff_sq)
-        };
+        diff_sq = sub_lazy(&da, &cb).square();
+        z_3 = if BASEPOINT { diff_sq.mul_small(9) } else { x_1.mul(&diff_sq) };
         x_2 = aa.mul(&bb);
         z_2 = e.mul(&add_lazy(&aa, &e.mul_small(A24)));
     }
@@ -103,11 +98,9 @@ fn ladder_portable<const BASEPOINT: bool>(scalar: &[u8; 32], u_coord: &[u8; 32])
     ct_swap_pair(&mut x_2, &mut x_3, &mut z_2, &mut z_3, swap);
     let out = x_2.mul(&z_2.invert()).to_bytes();
 
-    k.zeroize();
-    x_2.zeroize();
-    z_2.zeroize();
-    x_3.zeroize();
-    z_3.zeroize();
+    k.zeroize(); x_2.zeroize(); z_2.zeroize(); x_3.zeroize(); z_3.zeroize();
+    a.zeroize(); aa.zeroize(); b.zeroize(); bb.zeroize(); e.zeroize();
+    c.zeroize(); d.zeroize(); da.zeroize(); cb.zeroize(); diff_sq.zeroize();
     out
 }
 

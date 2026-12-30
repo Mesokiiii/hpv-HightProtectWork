@@ -2,6 +2,8 @@
 
 use super::domain_node::{ascii_lower, DomainNode, NONE};
 
+const MAX_DOMAIN_NODES: usize = 16 * 1024 * 1024;
+
 /// Flat arena storing `DomainNode`s with a 128-entry root table for ASCII bytes.
 #[derive(Clone, Debug)]
 pub(crate) struct DomainArena {
@@ -100,6 +102,7 @@ impl DomainArena {
 
     #[inline]
     fn alloc_node(&mut self, key: u8) -> u32 {
+        assert!(self.nodes.len() < MAX_DOMAIN_NODES && self.nodes.len() < u32::MAX as usize, "domain node arena full");
         let idx = self.nodes.len() as u32;
         self.nodes.push(DomainNode::new(key));
         idx

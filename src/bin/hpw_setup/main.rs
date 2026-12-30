@@ -6,7 +6,8 @@ mod sfx_zip;
 mod win_install;
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -46,7 +47,17 @@ fn main() -> ExitCode {
 
 fn run(args: &SetupArgs) -> Result<(), String> {
     let exe_path = env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-    let exe_bytes = fs::read(&exe_path)
+    let exe_len = fs::metadata(&exe_path)
+        .map_err(|e| format!("failed to stat {}: {e}", exe_path.display()))?
+        .len();
+    if exe_len > sfx_zip::MAX_EXE_BYTES {
+        return Err(format!("SFX executable exceeds {} bytes limit", sfx_zip::MAX_EXE_BYTES));
+    }
+    let mut exe_bytes = Vec::new();
+    File::open(&exe_path)
+        .map_err(|e| format!("failed to open {}: {e}", exe_path.display()))?
+        .take(sfx_zip::MAX_EXE_BYTES + 1)
+        .read_to_end(&mut exe_bytes)
         .map_err(|e| format!("failed to read {}: {e}", exe_path.display()))?;
     let entries = sfx_zip::extract_sfx_entries(&exe_bytes)?;
 
@@ -63,13 +74,16 @@ fn run(args: &SetupArgs) -> Result<(), String> {
     if let Some(pid) = args.wait_pid {
         win_install::wait_for_pid(pid);
     }
-    let target_dir = args.update_dir.clone().unwrap_or_else(default_install_dir);
-    win_install::stop_running_processes();
-    win_install::extract_all_atomic(&target_dir, &entries)?;
-    win_install::register_protocol_and_shortcuts(&target_dir, args.silent);
+    let raw_target = match args.update_dir.as_deref() {
+        Some(dir) => win_install::validate_update_dir(dir)?,
+        None => win_install::validate_update_dir(&default_install_dir())?,
+    };
+    win_install::stop_running_processes(&raw_target);
+    win_install::extract_all_atomic(&raw_target, &entries)?;
+    win_install::register_protocol_and_shortcuts(&raw_target, args.silent)?;
 
     if !args.no_launch && (!args.silent || args.relaunch) {
-        win_install::relaunch_ui(&target_dir)?;
+        win_install::relaunch_ui(&raw_target)?;
     }
     Ok(())
 }

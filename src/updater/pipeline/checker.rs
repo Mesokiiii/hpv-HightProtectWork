@@ -42,6 +42,11 @@ pub fn verify_and_decode_manifest_offline(
         Err(err) => return Err(err),
     };
 
+    if let Some(ref exp_ch) = trust.expected_channel {
+        if manifest.channel != *exp_ch {
+            return Err(UpdateError::InvalidManifest("manifest channel mismatch"));
+        }
+    }
     for asset in &manifest.assets {
         validate_https_url(&asset.url, trust)?;
     }
@@ -97,7 +102,7 @@ fn build_verified_info(
                 0,
                 String::new(),
                 String::new(),
-                format!("verified PQ+Ed25519 manifest v{} (no assets)", manifest.version),
+                format!("verified PQ+Ed25519 manifest v{} (no matching platform asset)", manifest.version),
             ),
             _ => (
                 None,
@@ -122,29 +127,16 @@ fn build_verified_info(
     }
 }
 
-/// Picks the preferred platform asset index (Windows prefers `*setup*.exe`, then `.exe`/`win64`).
+/// Picks the preferred platform asset index (returns `None` if no asset matches the target OS).
 pub(crate) fn select_platform_asset_index(manifest: &ReleaseManifest) -> Option<usize> {
     #[cfg(windows)]
     {
-        let is_setup = |a: &ReleaseAsset| {
-            let l = a.name.to_ascii_lowercase();
-            l.contains("setup") && l.ends_with(".exe")
-        };
-        let is_win = |a: &ReleaseAsset| {
-            let l = a.name.to_ascii_lowercase();
-            l.ends_with(".exe") || l.contains("windows") || l.contains("win64")
-        };
-        manifest.assets.iter().position(is_setup)
-            .or_else(|| manifest.assets.iter().position(is_win))
-            .or_else(|| (!manifest.assets.is_empty()).then_some(0))
+        let is_setup = |a: &ReleaseAsset| { let l = a.name.to_ascii_lowercase(); l.contains("setup") && l.ends_with(".exe") };
+        let is_win = |a: &ReleaseAsset| { let l = a.name.to_ascii_lowercase(); l.ends_with(".exe") || l.contains("windows") || l.contains("win64") };
+        manifest.assets.iter().position(is_setup).or_else(|| manifest.assets.iter().position(is_win))
     }
     #[cfg(not(windows))]
     {
-        let is_nix = |a: &ReleaseAsset| {
-            let l = a.name.to_ascii_lowercase();
-            l.contains("linux") || l.contains("musl")
-        };
-        manifest.assets.iter().position(is_nix)
-            .or_else(|| (!manifest.assets.is_empty()).then_some(0))
+        manifest.assets.iter().position(|a| { let l = a.name.to_ascii_lowercase(); l.contains("linux") || l.contains("musl") })
     }
 }

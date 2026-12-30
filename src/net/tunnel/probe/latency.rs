@@ -36,6 +36,8 @@ pub struct PingStats {
     pub mean_us: Option<u64>,
 }
 
+const MAX_PROBE_CONCURRENCY: usize = 256;
+
 /// Probes all `targets` in parallel using at most `concurrency` worker threads.
 ///
 /// Output order matches `targets`. Uses lock-free atomic work-stealing across
@@ -48,7 +50,7 @@ pub fn ping_batch(
     if targets.is_empty() {
         return Vec::new();
     }
-    let workers = concurrency.clamp(1, targets.len());
+    let workers = concurrency.clamp(1, targets.len().min(MAX_PROBE_CONCURRENCY));
     if workers == 1 {
         return targets.iter().map(|&a| tcp_ping(a, timeout_ms)).collect();
     }
@@ -119,7 +121,7 @@ pub fn compute_stats(results: &[PingResult]) -> PingStats {
     } else {
         samples[n / 2 - 1].midpoint(samples[n / 2])
     };
-    let p95_rank = (n * 95).div_ceil(100).saturating_sub(1).min(n - 1);
+    let p95_rank = (((n as u128) * 95).div_ceil(100).saturating_sub(1) as usize).min(n - 1);
     let sum: u128 = samples.iter().map(|&v| v as u128).sum();
 
     PingStats {

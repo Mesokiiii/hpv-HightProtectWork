@@ -4,25 +4,27 @@ import {
   el,
   flagNode,
   formatBytesRu,
+  formatSpeed,
   formatTimer,
-  plural,
+  pluralCount,
   safeHostFromUrl,
   svgIcon,
+  t,
 } from './dom.js';
 import {
-  BAL_LABEL,
-  MODE_LABEL,
-  PRESET_LABEL,
-  SORT_LABEL,
+  balLabel,
   expiredReason,
   getActiveSub,
   getKillSwitchMeta,
   getSelectedServer,
   isEndpointsHidden,
   isExpired,
+  modeLabel,
+  presetLabel,
   realServers,
   serverSub,
   serverTitle,
+  sortLabel,
   state,
 } from './state.js';
 
@@ -47,9 +49,42 @@ function trafficPct(sub, expired) {
 function trafficText(sub) {
   if (!sub) return '';
   if (!(sub.totalBytes > 0)) {
-    return `${formatBytesRu(sub.usedBytes)} · без лимита`;
+    return t('connect.trafficUnlimited', {
+      used: formatBytesRu(sub.usedBytes),
+      unlimited: t('units.unlimited'),
+    });
   }
-  return `${formatBytesRu(sub.usedBytes)} из ${formatBytesRu(sub.totalBytes)}`;
+  return t('connect.trafficOf', {
+    used: formatBytesRu(sub.usedBytes),
+    total: formatBytesRu(sub.totalBytes),
+  });
+}
+
+function renderQuickRuToggle() {
+  const btn = $('#quickRuBypassBtn');
+  if (!btn) return;
+  const show = state.settings.showRuBypassToggle !== false;
+  btn.hidden = !show;
+  const active = state.settings.routingPreset === 'ru-direct';
+  btn.classList.toggle('active', active);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.setAttribute('title', t('quickRu.title'));
+  const st = $('#quickRuBypassState');
+  if (st) st.textContent = active ? t('quickRu.on') : t('quickRu.off');
+}
+
+function renderLiveStats() {
+  const rxEl = $('#statRx');
+  const txEl = $('#statTx');
+  const connsEl = $('#statConns');
+  const speedEl = $('#statSpeed');
+  const stats = state.stats || {};
+  if (rxEl) rxEl.textContent = formatBytesRu(stats.bytes_rx || 0);
+  if (txEl) txEl.textContent = formatBytesRu(stats.bytes_tx || 0);
+  if (connsEl) connsEl.textContent = String(Number(stats.active_connections) || 0);
+  if (speedEl) {
+    speedEl.textContent = `${t('stats.down')} ${formatSpeed(state.speedRx)} · ${t('stats.up')} ${formatSpeed(state.speedTx)}`;
+  }
 }
 
 export function renderInfo() {
@@ -59,11 +94,11 @@ export function renderInfo() {
   const protoEl = $('#infoProtocol');
   if (protoEl) {
     const effectiveMode = state.connected ? (state.tunMode ? 'tun' : 'proxy') : S.mode;
-    protoEl.textContent = MODE_LABEL[effectiveMode] || 'Системный прокси';
+    protoEl.textContent = modeLabel(effectiveMode);
   }
 
   const dnsEl = $('#infoDns');
-  if (dnsEl) dnsEl.textContent = PRESET_LABEL[S.routingPreset] || S.routingPreset || 'RU напрямую';
+  if (dnsEl) dnsEl.textContent = presetLabel(S.routingPreset);
 
   const killEl = $('#infoKill');
   if (killEl) {
@@ -76,9 +111,12 @@ export function renderInfo() {
 
   const bypassEl = $('#infoBypass');
   if (bypassEl) {
-    const n = Array.isArray(state.rules) ? state.rules.length : 0;
-    bypassEl.textContent = n > 0 ? `${n} ${plural(n, 'правило', 'правила', 'правил')}` : 'Нет';
+    const n = Array.isArray(state.rules) ? state.rules.filter((r) => (r.matchExpr || '').trim()).length : 0;
+    bypassEl.textContent = n > 0 ? pluralCount('plural.rule', n) : t('common.none');
   }
+
+  renderQuickRuToggle();
+  renderLiveStats();
 
   const subNameEl = $('#infoSubName');
   const trafficEl = $('#infoTraffic');
@@ -88,7 +126,7 @@ export function renderInfo() {
   const fastestHint = $('#fastestHint');
 
   if (!sub) {
-    if (subNameEl) subNameEl.textContent = 'Нет подписки';
+    if (subNameEl) subNameEl.textContent = t('connect.noSubs');
     if (trafficEl) trafficEl.textContent = '';
     if (expiresEl) {
       expiresEl.textContent = '';
@@ -121,13 +159,14 @@ export function renderInfo() {
   }
 
   const best = pickFastestServer(sub);
-  if (fastestBtn) fastestBtn.disabled = !best;
+  if (fastestBtn) fastestBtn.disabled = !best || Boolean(state.switchingServer);
   if (fastestHint) {
     if (!best) {
       fastestHint.textContent = '';
     } else {
       const label = best.iso || best.country;
-      fastestHint.textContent = typeof best.ping === 'number' ? `${label} · ${best.ping} мс` : label;
+      fastestHint.textContent =
+        typeof best.ping === 'number' ? `${label} · ${best.ping} ${t('units.ms')}` : label;
     }
   }
 }
@@ -164,7 +203,7 @@ export function renderConnectCard() {
     clear(badgesEl);
     badgesEl.hidden = true;
   }
-  btn.disabled = false;
+  btn.disabled = Boolean(state.switchingServer);
 
   if (state.killSwitchLockdown) {
     card.classList.add('is-lockdown');
@@ -173,15 +212,15 @@ export function renderConnectCard() {
   if (!srv) {
     clear(isoSlot);
     if (countryEl) {
-      countryEl.textContent = state.subscriptions.length ? 'Нет серверов' : 'Нет подписок';
+      countryEl.textContent = state.subscriptions.length ? t('connect.noServers') : t('connect.noSubs');
     }
-    if (cityEl) cityEl.textContent = 'Добавьте ссылку на подписку';
+    if (cityEl) cityEl.textContent = t('connect.addSubHint');
     if (pingEl) pingEl.textContent = '';
-    if (ipEl) ipEl.textContent = state.killSwitchLockdown ? 'Трафик заблокирован Kill Switch' : '';
-    statusText.textContent = state.killSwitchLockdown ? 'Kill Switch · Блокировка' : 'Не подключено';
+    if (ipEl) ipEl.textContent = state.killSwitchLockdown ? t('connect.ipLockdown') : '';
+    statusText.textContent = state.killSwitchLockdown ? t('connect.statusLockdown') : t('connect.statusOff');
     if (state.killSwitchLockdown) card.classList.add('is-error');
     btn.className = 'btn-primary';
-    btn.textContent = 'Добавить подписку';
+    btn.textContent = t('connect.btnAddSub');
     return;
   }
 
@@ -194,71 +233,86 @@ export function renderConnectCard() {
   if (countryEl) countryEl.textContent = needsDeviceBind ? sub.name : serverTitle(srv);
   if (cityEl) {
     cityEl.textContent = needsDeviceBind
-      ? 'Нужно подтвердить это устройство'
+      ? t('connect.deviceBindNeeded')
       : srv.auto
-        ? srv.balancerTypes || BAL_LABEL[state.settings.balancer] || 'Наименьший пинг'
+        ? srv.balancerTypes || balLabel(state.settings.balancer)
         : serverSub(srv, sub);
   }
   if (pingEl) {
-    pingEl.textContent = needsDeviceBind || srv.stub ? '' : typeof srv.ping === 'number' ? `${srv.ping} мс` : '—';
+    pingEl.textContent =
+      needsDeviceBind || srv.stub
+        ? ''
+        : typeof srv.ping === 'number'
+          ? `${srv.ping} ${t('units.ms')}`
+          : '—';
+  }
+
+  if (state.switchingServer) {
+    card.classList.add('is-connecting');
+    statusText.textContent = t('connect.statusSwitching');
+    if (ipEl) ipEl.textContent = t('connect.ipChecking');
+    btn.className = 'btn-secondary';
+    btn.textContent = t('connect.statusSwitching');
+    btn.disabled = true;
+    return;
   }
 
   if (state.status === 'error') {
     card.classList.add('is-error');
-    statusText.textContent = state.killSwitchLockdown ? 'Kill Switch · Блокировка' : 'Ошибка подключения';
-    if (ipEl) ipEl.textContent = state.error || 'Не удалось установить соединение';
+    statusText.textContent = state.killSwitchLockdown ? t('connect.statusLockdown') : t('connect.statusError');
+    if (ipEl) ipEl.textContent = state.error || t('connect.ipErrFallback');
     btn.className = 'btn-primary';
     if (isExpired(sub) && sub.renewUrl) {
-      btn.textContent = 'Продлить подписку';
+      btn.textContent = t('connect.btnRenew');
     } else if (sub && sub.hwid && !sub.hwidAllowed) {
-      btn.textContent = 'Подтвердить устройство';
+      btn.textContent = t('connect.btnBindDevice');
     } else {
-      btn.textContent = 'Повторить';
+      btn.textContent = t('connect.btnRetry');
     }
   } else if (state.status === 'disconnected') {
     if (state.killSwitchLockdown) {
       card.classList.add('is-error');
-      statusText.textContent = 'Kill Switch · Блокировка';
-      if (ipEl) ipEl.textContent = 'Трафик заблокирован после обрыва VPN';
+      statusText.textContent = t('connect.statusLockdown');
+      if (ipEl) ipEl.textContent = t('connect.ipLockdownDrop');
       btn.className = 'btn-primary';
-      btn.textContent = 'Переподключить';
+      btn.textContent = t('connect.btnReconnect');
     } else {
-      statusText.textContent = 'Не подключено';
-      if (ipEl) ipEl.textContent = needsDeviceBind ? 'Нажмите кнопку ниже, чтобы загрузить серверы' : 'IP не скрыт';
+      statusText.textContent = t('connect.statusOff');
+      if (ipEl) ipEl.textContent = needsDeviceBind ? t('connect.deviceBindHint') : t('connect.ipExposed');
       btn.className = 'btn-primary';
-      btn.textContent = needsDeviceBind ? 'Подтвердить устройство' : 'Подключиться';
+      btn.textContent = needsDeviceBind ? t('connect.btnBindDevice') : t('connect.btnConnect');
     }
   } else if (state.status === 'connecting') {
     card.classList.add('is-connecting');
-    statusText.textContent = 'Подключение…';
-    if (ipEl) ipEl.textContent = 'Проверка маршрута…';
+    statusText.textContent = t('connect.statusConnecting');
+    if (ipEl) ipEl.textContent = t('connect.ipChecking');
     btn.className = 'btn-secondary';
-    btn.textContent = 'Отменить';
+    btn.textContent = t('connect.btnCancel');
   } else {
     card.classList.add('is-connected');
     const isTun = state.connected ? Boolean(state.tunMode) : (state.activeMode || state.settings.mode) === 'tun';
     const badges = [];
     if (!isTun) {
       card.classList.add('is-proxy-mode');
-      statusText.textContent = `Подключено · ${srv.proto} · Системный прокси`;
+      statusText.textContent = t('connect.statusProxy', { proto: srv.proto });
       if (ipEl) {
-        ipEl.textContent = 'Системный прокси: только браузеры. Для Telegram Desktop и всех приложений выберите TUN';
+        ipEl.textContent = t('connect.ipProxyNote');
         ipEl.classList.add('is-proxy-note');
       }
-      badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Только браузеры (Прокси)'));
+      badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, t('connect.badgeProxyOnly')));
       if (state.killSwitchState === 'standby') {
-        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Kill Switch: ожидание TUN'));
+        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, t('connect.badgeKsStandby')));
       }
     } else {
-      statusText.textContent = `Подключено · ${srv.proto} · TUN`;
+      statusText.textContent = t('connect.statusTun', { proto: srv.proto });
       if (ipEl) {
-        ipEl.textContent = 'Весь трафик защищён (TUN)';
+        ipEl.textContent = t('connect.ipTunOk');
         ipEl.classList.add('is-tun-ok');
       }
       if (state.killSwitchArmed) {
-        badges.push(el('span', { class: 'connect-badge connect-badge--ok' }, 'Kill Switch активен'));
+        badges.push(el('span', { class: 'connect-badge connect-badge--ok' }, t('connect.badgeKsArmed')));
       } else if (state.killSwitchState === 'standby') {
-        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, 'Kill Switch: ожидание TUN'));
+        badges.push(el('span', { class: 'connect-badge connect-badge--warn' }, t('connect.badgeKsStandby')));
       }
     }
     if (badgesEl && badges.length) {
@@ -266,7 +320,7 @@ export function renderConnectCard() {
       badgesEl.hidden = false;
     }
     btn.className = 'btn-secondary';
-    btn.textContent = 'Отключиться';
+    btn.textContent = t('connect.btnDisconnect');
   }
 }
 
@@ -293,7 +347,7 @@ export function renderSubMenu(handlers = {}) {
 
   if (!items.length) {
     box.appendChild(
-      el('div', { class: 'sub-menu-empty' }, state.subscriptions.length ? 'Ничего не найдено' : 'Подписок нет')
+      el('div', { class: 'sub-menu-empty' }, state.subscriptions.length ? t('common.nothingFound') : t('connect.noSubsMenu'))
     );
     return;
   }
@@ -309,28 +363,29 @@ export function renderSubMenu(handlers = {}) {
     const nameEl = el('span', { class: 'sub-opt-name' }, s.name);
     const warnEl =
       pct >= 80
-        ? el('span', { class: 'sub-opt-warn', title: `Израсходовано ${pct}% трафика` }, `${pct}%`)
+        ? el('span', { class: 'sub-opt-warn', title: t('connect.trafficUsedTitle', { pct }) }, `${pct}%`)
         : null;
 
-    const btn = el(
-      'button',
-      {
-        type: 'button',
-        class: cls,
-        role: 'option',
-        'aria-selected': String(active),
-        title: i < 9 ? `Alt+${i + 1}` : '',
-        dataset: { sub: s.id },
-        onclick: () => {
-          closeSubMenu();
-          handlers.onSelectSub?.(s.id);
+    box.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          class: cls,
+          role: 'option',
+          'aria-selected': String(active),
+          title: i < 9 ? `Alt+${i + 1}` : '',
+          dataset: { sub: s.id },
+          onclick: () => {
+            closeSubMenu();
+            handlers.onSelectSub?.(s.id);
+          },
         },
-      },
-      checkSlot,
-      nameEl,
-      warnEl
+        checkSlot,
+        nameEl,
+        warnEl
+      )
     );
-    box.appendChild(btn);
   }
 }
 
@@ -380,7 +435,8 @@ function compareServers(a, b) {
     const pa = typeof a.ping === 'number' ? a.ping : Number.POSITIVE_INFINITY;
     const pb = typeof b.ping === 'number' ? b.ping : Number.POSITIVE_INFINITY;
     if (pa !== pb) return pa - pb;
-    return serverTitle(a).localeCompare(serverTitle(b), 'ru');
+    const loc = window.HPW_I18N?.getLocale?.() || 'ru';
+    return serverTitle(a).localeCompare(serverTitle(b), loc);
   }
   return 0;
 }
@@ -388,19 +444,20 @@ function compareServers(a, b) {
 function buildServerRow(srv, sub, handlers) {
   const selected = srv.id === state.selectedServerId;
   const cls = `server-row${selected ? ' selected' : ''}${srv.stub ? ' is-stub' : ''}${srv.auto ? ' is-auto' : ''}`;
+  const disabled = Boolean(srv.stub || state.switchingServer);
 
   const nameRow = el(
     'div',
     { class: 'server-name' },
     serverTitle(srv),
-    srv.auto ? el('span', { class: 'auto-badge' }, 'Авто') : null
+    srv.auto ? el('span', { class: 'auto-badge' }, t('common.auto')) : null
   );
   const cityRow = el('div', { class: 'server-city' }, serverSub(srv, sub));
   const left = el('div', { class: 'server-left' }, flagNode(srv, false), el('div', null, nameRow, cityRow));
 
   let right;
   if (srv.stub) {
-    right = el('div', { class: 'server-right' }, el('span', { class: 'stub-hint' }, 'Недоступен'));
+    right = el('div', { class: 'server-right' }, el('span', { class: 'stub-hint' }, t('connect.stubUnavailable')));
   } else {
     const hasPing = typeof srv.ping === 'number';
     const dotCls = !hasPing ? 'mid' : srv.ping < 250 ? '' : srv.ping < 600 ? 'mid' : 'slow';
@@ -408,7 +465,7 @@ function buildServerRow(srv, sub, handlers) {
       'span',
       { class: 'ping-tag' },
       el('span', { class: dotCls ? `ping-dot ${dotCls}` : 'ping-dot' }),
-      hasPing ? `${srv.ping} мс` : '—'
+      hasPing ? `${srv.ping} ${t('units.ms')}` : '—'
     );
     right = el('div', { class: 'server-right' }, el('span', { class: 'proto-chip' }, srv.proto), pingTag);
   }
@@ -418,13 +475,11 @@ function buildServerRow(srv, sub, handlers) {
     {
       type: 'button',
       class: cls,
-      disabled: Boolean(srv.stub),
+      disabled,
       title: srv.stub
-        ? (sub?.hwid && !sub?.hwidAllowed
-            ? 'Сначала нужно подтвердить это устройство для подписки'
-            : 'Информационная строка — выберите сервер из списка')
+        ? (sub?.hwid && !sub?.hwidAllowed ? t('connect.stubHwidHint') : t('connect.stubInfoHint'))
         : `${srv.name}${srv.techSub ? ` · ${srv.techSub}` : ''}`,
-      onclick: srv.stub ? null : () => handlers.onSelectServer?.(srv.id),
+      onclick: disabled ? null : () => handlers.onSelectServer?.(srv.id),
     },
     left,
     right
@@ -437,7 +492,7 @@ export function renderSubscriptionsUI(handlers = {}) {
 
   const activeSub = getActiveSub();
   const selectName = $('#subSelectName');
-  if (selectName) selectName.textContent = activeSub ? activeSub.name : 'Нет подписок';
+  if (selectName) selectName.textContent = activeSub ? activeSub.name : t('connect.noSubs');
 
   const selectCount = $('#subSelectCount');
   if (selectCount) {
@@ -454,7 +509,7 @@ export function renderSubscriptionsUI(handlers = {}) {
   const sortBtn = $('#sortBtn');
   if (sortBtn) {
     const lbl = sortBtn.querySelector('.add-label');
-    if (lbl) lbl.textContent = SORT_LABEL[state.sort] || SORT_LABEL.default;
+    if (lbl) lbl.textContent = sortLabel(state.sort);
     sortBtn.classList.toggle('on', state.sort !== 'default');
   }
 
@@ -465,7 +520,7 @@ export function renderSubscriptionsUI(handlers = {}) {
     pingBtn.classList.toggle('is-busy', busy);
     pingBtn.setAttribute('aria-busy', String(busy));
     const lbl = pingBtn.querySelector('.add-label');
-    if (lbl) lbl.textContent = busy ? 'Проверка…' : 'Проверить пинг';
+    if (lbl) lbl.textContent = busy ? t('connect.checkPingBusy') : t('connect.checkPing');
   }
 
   const subRefBtn = $('#subRefreshBtn');
@@ -475,7 +530,7 @@ export function renderSubscriptionsUI(handlers = {}) {
     subRefBtn.classList.toggle('is-busy', busy);
     subRefBtn.setAttribute('aria-busy', String(busy));
     const lbl = subRefBtn.querySelector('.add-label');
-    if (lbl) lbl.textContent = busy ? 'Обновление…' : 'Обновить подписки';
+    if (lbl) lbl.textContent = busy ? t('connect.refreshSubsBusy') : t('connect.refreshSubs');
   }
 
   const list = $('#serverList');
@@ -493,8 +548,8 @@ export function renderSubscriptionsUI(handlers = {}) {
       el(
         'div',
         { class: 'empty-state empty-big' },
-        el('b', null, 'Нет подписок'),
-        el('span', null, 'Добавьте ссылку от провайдера — серверы появятся здесь'),
+        el('b', null, t('connect.noSubs')),
+        el('span', null, t('connect.emptyDesc')),
         el(
           'button',
           {
@@ -502,7 +557,7 @@ export function renderSubscriptionsUI(handlers = {}) {
             class: 'btn-primary btn-h40',
             onclick: () => handlers.onOpenAddSub?.(),
           },
-          'Добавить подписку'
+          t('connect.btnAddSub')
         )
       )
     );
@@ -529,13 +584,13 @@ export function renderSubscriptionsUI(handlers = {}) {
   const count = realServers(activeSub).length;
   if (drawerTitle) {
     drawerTitle.textContent = q
-      ? `Найдено ${filtered.length}`
-      : `${count} ${plural(count, 'локация', 'локации', 'локаций')}`;
+      ? t('connect.foundCount', { count: filtered.length })
+      : pluralCount('plural.location', count);
   }
 
   if (!filtered.length) {
     list.appendChild(
-      el('div', { class: 'empty-state' }, `Ничего не найдено по запросу «${state.searchQuery}»`)
+      el('div', { class: 'empty-state' }, t('connect.nothingFoundQuery', { query: state.searchQuery }))
     );
   } else {
     const frag = document.createDocumentFragment();
@@ -548,13 +603,27 @@ export function renderSubscriptionsUI(handlers = {}) {
   renderSubsCards(handlers);
 }
 
+function buildLinkBtn(url, label, cls, handlers) {
+  const host = safeHostFromUrl(url) || url;
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: cls,
+      title: host,
+      onclick: () => handlers.onOpenExternal?.(url, label),
+    },
+    label
+  );
+}
+
 function buildSubCard(s, handlers) {
   const active = s.id === state.activeSubId;
   const expired = isExpired(s);
   const pct = trafficPct(s, expired);
   const n = realServers(s).length;
   const displayHost = isEndpointsHidden(s)
-    ? 'Подписанная подписка'
+    ? t('subs.signedSub')
     : s.host || safeHostFromUrl(s.fallbackUrl || s.webUrl || s.renewUrl) || s.tag;
   const initial = (s.name || '?').trim().charAt(0).toUpperCase() || 'S';
 
@@ -563,7 +632,7 @@ function buildSubCard(s, handlers) {
     {
       type: 'button',
       class: 'sub-card2-main',
-      title: active ? 'Активная подписка' : 'Сделать активной',
+      title: active ? t('subs.isActive') : t('subs.makeActive'),
       onclick: () => handlers.onSelectSub?.(s.id),
     },
     el('span', { class: 'sub-icon', 'aria-hidden': 'true' }, initial),
@@ -571,13 +640,9 @@ function buildSubCard(s, handlers) {
       'span',
       { class: 'sub-card2-title' },
       el('span', { class: 'sub-card2-name' }, s.name),
-      el(
-        'span',
-        { class: 'sub-card2-host' },
-        `${displayHost} · ${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`
-      )
+      el('span', { class: 'sub-card2-host' }, `${displayHost} · ${pluralCount('plural.server', n)}`)
     ),
-    active ? el('span', { class: 'sub-active-mark' }, 'Активна') : null
+    active ? el('span', { class: 'sub-active-mark' }, t('common.active')) : null
   );
 
   const actions = s.standalone
@@ -590,8 +655,8 @@ function buildSubCard(s, handlers) {
           {
             type: 'button',
             class: `icon-btn sub-refresh-btn${state.refreshingSubs ? ' spinning is-busy' : ''}`,
-            title: state.refreshingSubs ? 'Обновление…' : 'Обновить',
-            'aria-label': 'Обновить',
+            title: state.refreshingSubs ? t('subs.refreshing') : t('subs.refresh'),
+            'aria-label': t('subs.refresh'),
             'aria-busy': String(Boolean(state.refreshingSubs)),
             onclick: () => handlers.onRefreshSub?.(s.tag),
           },
@@ -602,8 +667,8 @@ function buildSubCard(s, handlers) {
           {
             type: 'button',
             class: 'icon-btn danger',
-            title: 'Удалить',
-            'aria-label': 'Удалить',
+            title: t('common.delete'),
+            'aria-label': t('common.delete'),
             onclick: () => handlers.onDeleteSub?.(s.tag),
           },
           svgIcon('trash', 15)
@@ -613,15 +678,15 @@ function buildSubCard(s, handlers) {
   const head = el('div', { class: 'sub-card2-head' }, mainBtn, actions);
 
   const badgeNodes = [];
-  if (s.isCryptVerified) {
-    badgeNodes.push(el('span', { class: 'badge' }, 'Подписанная подписка'));
-  }
+  if (s.isCryptVerified) badgeNodes.push(el('span', { class: 'badge' }, t('subs.signedSub')));
   if (s.hwidLimit > 0) {
-    badgeNodes.push(el('span', { class: 'badge' }, `Устройства: ${s.hwidActive ?? 0} из ${s.hwidLimit}`));
+    badgeNodes.push(
+      el('span', { class: 'badge' }, t('subs.devicesCount', { active: s.hwidActive ?? 0, limit: s.hwidLimit }))
+    );
   }
   if (s.hwid) {
     if (s.hwidAllowed) {
-      badgeNodes.push(el('span', { class: 'badge' }, 'Устройство привязано'));
+      badgeNodes.push(el('span', { class: 'badge' }, t('subs.deviceBound')));
     } else {
       badgeNodes.push(
         el(
@@ -629,26 +694,20 @@ function buildSubCard(s, handlers) {
           {
             type: 'button',
             class: 'badge warn',
-            title: 'Нажмите, чтобы подтвердить устройство',
+            title: t('subs.deviceBindClick'),
             onclick: () => handlers.onOpenHwid?.(s),
           },
-          'Нужна привязка устройства'
+          t('subs.deviceBindReq')
         )
       );
     }
   }
   if (s.mirrorsCount > 0) {
-    badgeNodes.push(el('span', { class: 'badge' }, `Зеркал: ${s.mirrorsCount}`));
+    badgeNodes.push(el('span', { class: 'badge' }, t('subs.mirrorsCount', { count: s.mirrorsCount })));
   }
-  if (s.fallbackUrl) {
-    badgeNodes.push(el('span', { class: 'badge' }, 'Резервное зеркало'));
-  }
-  if (s.updateAlways) {
-    badgeNodes.push(el('span', { class: 'badge' }, 'Обновляется при запуске'));
-  }
-  if (s.hideSettings) {
-    badgeNodes.push(el('span', { class: 'badge' }, 'Настройки скрыты провайдером'));
-  }
+  if (s.fallbackUrl) badgeNodes.push(el('span', { class: 'badge' }, t('subs.fallbackMirror')));
+  if (s.updateAlways) badgeNodes.push(el('span', { class: 'badge' }, t('subs.updateOnLaunch')));
+  if (s.hideSettings) badgeNodes.push(el('span', { class: 'badge' }, t('subs.hiddenSettings')));
   const badgesRow = badgeNodes.length ? el('div', { class: 'badges' }, badgeNodes) : null;
 
   const announceRow = s.announce ? el('div', { class: 'announce' }, s.announce) : null;
@@ -670,70 +729,12 @@ function buildSubCard(s, handlers) {
 
   const linkBtns = [];
   if (s.renewUrl) {
-    linkBtns.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          class: `${expired ? 'btn-primary' : 'btn-outline'} sub-link`,
-          onclick: () => handlers.onOpenExternal?.(s.renewUrl, 'Продление'),
-        },
-        'Продлить'
-      )
-    );
+    linkBtns.push(buildLinkBtn(s.renewUrl, t('subs.renew'), `${expired ? 'btn-primary' : 'btn-outline'} sub-link`, handlers));
   }
-  if (s.supportUrl) {
-    linkBtns.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn-outline sub-link',
-          onclick: () => handlers.onOpenExternal?.(s.supportUrl, 'Поддержка'),
-        },
-        'Поддержка'
-      )
-    );
-  }
-  if (s.webUrl) {
-    linkBtns.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn-outline sub-link',
-          onclick: () => handlers.onOpenExternal?.(s.webUrl, 'Личный кабинет'),
-        },
-        'Личный кабинет'
-      )
-    );
-  }
-  if (s.hwidResetUrl) {
-    linkBtns.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn-outline sub-link',
-          onclick: () => handlers.onOpenExternal?.(s.hwidResetUrl, 'Управление устройствами'),
-        },
-        'Сбросить устройства'
-      )
-    );
-  }
-  if (s.announceUrl) {
-    linkBtns.push(
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn-outline sub-link',
-          onclick: () => handlers.onOpenExternal?.(s.announceUrl, 'Подробнее'),
-        },
-        'Подробнее'
-      )
-    );
-  }
+  if (s.supportUrl) linkBtns.push(buildLinkBtn(s.supportUrl, t('subs.support'), 'btn-outline sub-link', handlers));
+  if (s.webUrl) linkBtns.push(buildLinkBtn(s.webUrl, t('subs.cabinet'), 'btn-outline sub-link', handlers));
+  if (s.hwidResetUrl) linkBtns.push(buildLinkBtn(s.hwidResetUrl, t('subs.resetDevices'), 'btn-outline sub-link', handlers));
+  if (s.announceUrl) linkBtns.push(buildLinkBtn(s.announceUrl, t('subs.details'), 'btn-outline sub-link', handlers));
   const linksRow = linkBtns.length ? el('div', { class: 'sub-links' }, linkBtns) : null;
 
   return el(
@@ -757,12 +758,8 @@ export function renderSubsCards(handlers = {}) {
       el(
         'div',
         { class: 'empty-state empty-big' },
-        el('b', null, 'Нет подписок'),
-        el(
-          'span',
-          null,
-          'Вставьте ссылку из Telegram-бота или личного кабинета'
-        ),
+        el('b', null, t('connect.noSubs')),
+        el('span', null, t('subs.emptyDesc')),
         el(
           'button',
           {
@@ -770,7 +767,7 @@ export function renderSubsCards(handlers = {}) {
             class: 'btn-primary btn-h40',
             onclick: () => handlers.onOpenAddSub?.(),
           },
-          'Добавить подписку'
+          t('connect.btnAddSub')
         )
       )
     );
@@ -789,7 +786,7 @@ export function renderSubsCards(handlers = {}) {
 
   const grid = el('div', { class: 'sub-cards' });
   if (!list.length) {
-    grid.appendChild(el('div', { class: 'empty-state' }, 'Ничего не найдено'));
+    grid.appendChild(el('div', { class: 'empty-state' }, t('common.nothingFound')));
   } else {
     for (const s of list) {
       grid.appendChild(buildSubCard(s, handlers));

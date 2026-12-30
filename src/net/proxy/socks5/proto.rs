@@ -61,6 +61,7 @@ pub fn parse_connect_request(buf: &[u8]) -> Result<TargetAddr, ProxyError> {
             }
             let ip = [buf[4], buf[5], buf[6], buf[7]];
             let port = u16::from_be_bytes([buf[8], buf[9]]);
+            if port == 0 { return Err(ProxyError::InvalidPort); }
             Ok(TargetAddr::Ipv4(ip, port))
         }
         ATYP_DOMAIN => {
@@ -76,6 +77,7 @@ pub fn parse_connect_request(buf: &[u8]) -> Result<TargetAddr, ProxyError> {
             }
             let host = validate_domain(&buf[5..5 + dlen])?;
             let port = u16::from_be_bytes([buf[5 + dlen], buf[6 + dlen]]);
+            if port == 0 { return Err(ProxyError::InvalidPort); }
             Ok(TargetAddr::Domain(host.to_owned(), port))
         }
         ATYP_IPV6 => {
@@ -85,6 +87,7 @@ pub fn parse_connect_request(buf: &[u8]) -> Result<TargetAddr, ProxyError> {
             let mut ip = [0u8; 16];
             ip.copy_from_slice(&buf[4..20]);
             let port = u16::from_be_bytes([buf[20], buf[21]]);
+            if port == 0 { return Err(ProxyError::InvalidPort); }
             Ok(TargetAddr::Ipv6(ip, port))
         }
         other => Err(ProxyError::UnsupportedAddrType(other)),

@@ -23,15 +23,23 @@ fn dns_qname_extraction_and_valid_compression() {
     let q = parse_dns_question(&pkt, &mut out).unwrap();
     assert_eq!((q.name_len, q.qtype, q.qclass), (15, 1, 1));
 
-    // Valid compression pointer: QNAME at 12 = "api" -> ptr to offset 24 ("org\0").
-    let mut comp = [0u8; 32];
-    comp[5] = 1;
-    comp[12..18].copy_from_slice(&[3, b'a', b'p', b'i', 0xC0, 24]);
-    comp[18..22].copy_from_slice(&[0, 28, 0, 1]); // AAAA / IN
-    comp[24..29].copy_from_slice(b"\x03org\x00");
-    let q2 = parse_dns_question(&comp, &mut out).unwrap();
-    assert_eq!(&out[..q2.name_len], b"api.org");
-    assert_eq!((q2.qtype, q2.qclass), (28, 1));
+    // Forward compression pointer (offset 16 -> 24) must be rejected.
+    let mut fwd = [0u8; 32];
+    fwd[5] = 1;
+    fwd[12..18].copy_from_slice(&[3, b'a', b'p', b'i', 0xC0, 24]);
+    fwd[18..22].copy_from_slice(&[0, 28, 0, 1]); // AAAA / IN
+    fwd[24..29].copy_from_slice(b"\x03org\x00");
+    assert_eq!(parse_dns_question(&fwd, &mut out), Err(PacketError::DnsPointerLoop));
+
+    // Reject '.', NUL, and ASCII control bytes inside labels.
+    let mut bad_lbl = [0u8; 20];
+    bad_lbl[5] = 1;
+    bad_lbl[12..17].copy_from_slice(b"\x03a.b\x00");
+    assert_eq!(extract_qname(&bad_lbl, &mut out), Err(PacketError::InvalidDnsLabel));
+    bad_lbl[14] = 0x00;
+    assert_eq!(extract_qname(&bad_lbl, &mut out), Err(PacketError::InvalidDnsLabel));
+    bad_lbl[14] = 0x0A;
+    assert_eq!(extract_qname(&bad_lbl, &mut out), Err(PacketError::InvalidDnsLabel));
 }
 
 #[test]

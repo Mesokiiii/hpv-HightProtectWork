@@ -54,7 +54,12 @@ impl<S: Read + Write> PqTunnelStream<S> {
     /// carries `FLAG_REKEY` so the peer ratchets its RX keys automatically.
     #[inline]
     pub fn rekey_tx(&mut self) -> u64 {
-        self.channel.rekey_tx(None, monotonic_secs())
+        if self.tx_rekey_pending {
+            return self.channel.tx_epoch();
+        }
+        let ep = self.channel.rekey_tx(None, monotonic_secs());
+        self.tx_rekey_pending = true;
+        ep
     }
 
     /// Returns the active TX cryptographic epoch.

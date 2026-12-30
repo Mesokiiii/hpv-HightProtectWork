@@ -1,13 +1,15 @@
 //! SSRF URL and IP literal validation guards for subscription fetchers and Xray probes.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+
+use crate::protocol::error::ProtocolError;
 
 const MAX_URL_LEN: usize = 2048;
 
 /// Returns `true` only if `ip` is globally routable (rejects loopback, RFC1918, CGNAT,
-/// link-local/IMDS, 192.0.0.0/24, 198.18.0.0/15, multicast, reserved, ULA, `s[0] < 0x2000`
-/// including NAT64 `64:ff9b::/32`, SIIT `::ffff:0:0:0/96`, discard `100::/64`, plus
-/// 6to4 `2002::/16`, Teredo `2001::/32`, and docs `2001:db8::/32`).
+/// link-local/IMDS, 192.0.0.0/24, TEST-NET-1/2/3, 6to4 relay 192.88.99.0/24, 198.18.0.0/15,
+/// multicast, reserved, ULA, `s[0] < 0x2000`, NAT64, SIIT, discard, 6to4, Teredo, docs,
+/// benchmarking `2001:2::/48`, ORCHID `2001:10::/28` & `2001:20::/28`, `3fff::/20`, `5f00::/16`).
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
@@ -21,6 +23,10 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 || (hi == 0x0100 && s[1..4] == [0; 3])
                 || hi == 0x2002
                 || (hi == 0x2001 && (s[1] == 0x0000 || s[1] == 0x0db8))
+                || (hi == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
+                || (hi == 0x2001 && ((s[1] & 0xfff0) == 0x0010 || (s[1] & 0xfff0) == 0x0020))
+                || (hi == 0x3fff && (s[1] & 0xf000) == 0x0000)
+                || hi == 0x5f00
             {
                 return false;
             }
@@ -32,24 +38,31 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 
 #[inline]
 fn is_public_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, _] = v4.octets();
+    let (a, b, c) = (v4.octets()[0], v4.octets()[1], v4.octets()[2]);
     !(a == 0 || a == 10 || (a == 100 && (b & 0xC0) == 64) || a == 127
         || (a == 169 && b == 254) || (a == 172 && (b & 0xF0) == 16)
-        || (a == 192 && b == 0 && c == 0) || (a == 192 && b == 168)
-        || (a == 198 && (b & 0xFE) == 18) || a >= 224)
+        || (a == 192 && ((b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99) || b == 168))
+        || (a == 198 && ((b & 0xFE) == 18 || (b == 51 && c == 100)))
+        || (a == 203 && b == 0 && c == 113) || a >= 224)
 }
 
-/// Returns `false` if `host` is `localhost`, `*.localhost`, `*.local`, `*.internal`,
+/// Returns `false` if `host` is single-label (`localhost`, `metadata`, `redis`),
+/// `*.localhost`, `*.local`, `*.internal`, has multiple trailing dots (`a.com..`),
 /// a non-public `IpAddr`, an ambiguous numeric/octal/hex IPv4 literal, or non-LDH hostname.
 pub fn is_public_host_literal(host: &str) -> bool {
     if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return !inner.contains('%') && inner.parse::<Ipv6Addr>().ok().is_some_and(|v6| is_public_ip(IpAddr::V6(v6)));
+        return !inner.contains('%')
+            && inner.parse::<Ipv6Addr>().ok().is_some_and(|v6| is_public_ip(IpAddr::V6(v6)));
     }
-    let h = host.trim_end_matches('.');
-    if h.is_empty() || h.starts_with('.') || h.contains("..") || h.contains('%') { return false; }
+    let h = host.strip_suffix('.').unwrap_or(host);
+    if h.is_empty() || h.starts_with('.') || h.ends_with('.') || h.contains("..") || h.contains('%') {
+        return false;
+    }
     let low = h.to_ascii_lowercase();
     if let Ok(ip) = low.parse::<IpAddr>() { return is_public_ip(ip); }
-    if !low.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') { return false; }
+    if !low.contains('.') || !low.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
+        return false;
+    }
     if low == "localhost" || low.ends_with(".localhost")
         || low.ends_with(".local") || low.ends_with(".internal") { return false; }
     !low.split('.').all(|seg| {
@@ -58,8 +71,28 @@ pub fn is_public_host_literal(host: &str) -> bool {
     })
 }
 
+/// Resolves `(host, port)` and verifies EVERY returned address is globally routable.
+pub fn resolve_and_check_public_ip(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProtocolError> {
+    if port == 0 { return Err(ProtocolError::InvalidHttp("invalid port for resolution")); }
+    let clean = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        return is_public_ip(ip)
+            .then(|| vec![SocketAddr::new(ip, port)])
+            .ok_or(ProtocolError::InvalidHttp("non-public IP blocked by SSRF policy"));
+    }
+    if !is_public_host_literal(host) { return Err(ProtocolError::InvalidHttp("host blocked by SSRF policy")); }
+    let dns_host = clean.strip_suffix('.').unwrap_or(clean);
+    let addrs: Vec<SocketAddr> = (dns_host, port)
+        .to_socket_addrs().map_err(|e| ProtocolError::Io(format!("DNS resolve failed: {e}")))?.collect();
+    if addrs.is_empty() { return Err(ProtocolError::Io("DNS resolve returned no addresses".into())); }
+    if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        return Err(ProtocolError::InvalidHttp("resolved non-public IP blocked by SSRF policy"));
+    }
+    Ok(addrs)
+}
+
 /// Validates a public `https://` URL: clean printable ASCII, `<= 2048` B, no `@` userinfo,
-/// and rejects `localhost`/`*.local`/`*.internal` plus non-public IP literals.
+/// and rejects `localhost`/`*.local`/`*.internal`, single-label hosts, and non-public IP literals.
 pub fn validate_public_https_url(raw: &str) -> Result<String, String> {
     let (s, b) = (raw.trim(), raw.trim().as_bytes());
     if b.len() <= 8 || b.len() > MAX_URL_LEN || !b[..8].eq_ignore_ascii_case(b"https://") {
@@ -96,36 +129,16 @@ fn split_authority(auth: &str, default_port: u16) -> Option<(&str, u16)> {
         let (host, tail) = (&rest[..end], &rest[end + 1..]);
         if host.is_empty() { return None; }
         if tail.is_empty() { return Some((host, default_port)); }
-        return Some((host, tail.strip_prefix(':')?.parse::<u16>().ok().filter(|&p| p != 0)?));
+        let p = tail.strip_prefix(':')?;
+        return p.bytes().all(|b| b.is_ascii_digit()).then(|| p.parse::<u16>().ok()).flatten().filter(|&n| n != 0).map(|n| (host, n));
     }
     if let Some((host, p)) = auth.split_once(':') {
-        if host.is_empty() || host.contains(':') { return None; }
-        return Some((host, p.parse::<u16>().ok().filter(|&n| n != 0)?));
+        if host.is_empty() || host.contains(':') || !p.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        return p.parse::<u16>().ok().filter(|&n| n != 0).map(|n| (host, n));
     }
     Some((auth, default_port))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn guards_block_private_ips_and_accept_public_https() {
-        for bad in ["0.0.0.1", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
-            "172.16.0.1", "192.0.0.1", "192.168.1.1", "198.18.0.1", "198.19.255.1",
-            "224.0.0.1", "240.0.0.1", "::", "::1", "fc00::1", "fe80::1", "ff02::1",
-            "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:0:1.1.1.1",
-            "64:ff9b::1.1.1.1", "64:ff9b:1::1", "2002:7f00:1::1", "2001::1",
-            "100::1", "2001:db8::1", "1000::1"] {
-            assert!(!is_public_ip(bad.parse().unwrap()), "expected block for {bad}");
-        }
-        assert!(is_public_ip("1.1.1.1".parse().unwrap()) && is_public_ip("2606:4700::1111".parse().unwrap()));
-        assert!(is_public_ip("::ffff:1.1.1.1".parse().unwrap()));
-        for h in ["localhost", "a.localhost", "printer.local", "db.internal",
-            "2130706433", "0x7f000001", "bad_host.example", "evil$host.com", "[example.com]"] {
-            assert!(!is_public_host_literal(h), "expected host block for {h}");
-        }
-        assert_eq!(validate_public_https_url("HTTPS://sub.connecti24.info/tok").unwrap(), "https://sub.connecti24.info/tok");
-        assert!(validate_public_https_url("https://u@sub.example/tok").is_err());
-        assert_eq!(extract_url_origin("https://Sub.Example:443/x").as_deref(), Some("sub.example:443"));
-    }
-}
+#[path = "ssrf_tests.rs"]
+mod tests;

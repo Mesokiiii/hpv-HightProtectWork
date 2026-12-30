@@ -31,7 +31,7 @@ impl Output {
     pub fn root_output_bytes(&self, out_slice: &mut [u8]) {
         let mut output_block_counter = 0u64;
         for out_chunk in out_slice.chunks_mut(2 * OUT_LEN) {
-            let words = compress(
+            let mut words = compress(
                 &self.input_chaining_value,
                 &self.block_words,
                 output_block_counter,
@@ -42,6 +42,7 @@ impl Output {
                 let le = word.to_le_bytes();
                 dst.copy_from_slice(&le[..dst.len()]);
             }
+            words.zeroize();
             output_block_counter += 1;
         }
     }

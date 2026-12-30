@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod ffi;
 pub mod loader;
+mod loader_path;
 pub mod loopback;
 pub mod ring;
 

@@ -7,6 +7,7 @@ use crate::lowlevel::compress::{compress_if_beneficial, decompress_framed};
 use crate::lowlevel::ct::ct_eq_32;
 
 use super::asset_sandbox::validate_asset_bytes;
+use super::builtins::is_builtin;
 use super::css_sandbox::sanitize_theme_css;
 use super::quota::{
     validate_asset_name, validate_theme_id, ThemeError, MAX_ASSETS_PER_THEME, MAX_THEME_TOTAL_BYTES,
@@ -32,6 +33,7 @@ pub fn pack_signed_theme(
     theme_id: &str, raw_css: &str, assets: &[(String, Vec<u8>)], sk: &Ed25519Secret,
 ) -> Result<(Vec<u8>, [u8; 32]), ThemeError> {
     let theme_id = validate_theme_id(theme_id)?;
+    if is_builtin(theme_id) { return Err(ThemeError::InvalidId("cannot pack built-in theme")); }
     if assets.len() > MAX_ASSETS_PER_THEME { return Err(ThemeError::QuotaExceeded("too many assets")); }
     let clean_css = sanitize_theme_css(theme_id, raw_css.as_bytes())?;
     let (mut total, mut seen) = (clean_css.len(), Vec::with_capacity(assets.len()));
@@ -98,6 +100,7 @@ fn decode_and_resanitize(raw: &[u8], provider_pk: [u8; 32]) -> Result<ThemeBundl
     let mut cur = 0usize;
     let id_str = core::str::from_utf8(read_prefixed(raw, &mut cur, true)?).map_err(|_| ThemeError::InvalidId("non-utf8 id"))?;
     let theme_id = validate_theme_id(id_str)?.to_owned();
+    if is_builtin(&theme_id) { return Err(ThemeError::InvalidId("cannot unpack over built-in theme")); }
     let clean_css = sanitize_theme_css(&theme_id, read_prefixed(raw, &mut cur, false)?)?;
     let css = String::from_utf8(clean_css).map_err(|_| ThemeError::UnsafeCss("non-utf8 css".into()))?;
     let count = u16::from_le_bytes(read_n(raw, &mut cur, 2)?.try_into().unwrap()) as usize;

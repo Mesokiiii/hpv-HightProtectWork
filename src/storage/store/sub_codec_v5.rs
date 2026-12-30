@@ -1,29 +1,32 @@
 //! WAL `SUB_SCHEMA_V5` partner metadata tail encoder and decoder.
 
 use crate::protocol::SubscriptionMeta;
-use crate::storage::format::codec::{put_opt_str, put_str, put_u16, put_u32, put_u64};
-use crate::storage::format::reader::Reader;
+use crate::storage::format::codec::{put_u16, put_u32, put_u64, try_put_opt_str, try_put_str};
+use crate::storage::format::reader::{Reader, MAX_FIELD_LEN};
 use crate::storage::StorageError;
 
 const MAX_V5_MIRRORS: usize = 4;
 
 /// Appends the `SUB_SCHEMA_V5` partner metadata tail onto `out`.
-pub(super) fn encode_v5_tail(out: &mut Vec<u8>, m: &SubscriptionMeta) {
+pub(super) fn encode_v5_tail(out: &mut Vec<u8>, m: &SubscriptionMeta) -> Result<(), StorageError> {
+    if m.mirrors.len() > MAX_V5_MIRRORS {
+        return Err(StorageError::InvalidFormat("too many subscription mirrors"));
+    }
     put_u64(out, m.policy_flags);
     put_opt_bytes32(out, m.provider_pubkey.as_ref());
-    let mirror_cap = m.mirrors.len().min(MAX_V5_MIRRORS);
-    put_u32(out, mirror_cap as u32);
-    for mirror in &m.mirrors[..mirror_cap] {
-        put_str(out, mirror);
+    put_u32(out, m.mirrors.len() as u32);
+    for mirror in &m.mirrors {
+        try_put_str(out, mirror, MAX_FIELD_LEN)?;
     }
     put_opt_bytes32(out, m.theme_blake3.as_ref());
     put_opt_bytes32(out, m.routing_blake3.as_ref());
-    put_opt_str(out, m.manifest_url.as_deref());
+    try_put_opt_str(out, m.manifest_url.as_deref(), MAX_FIELD_LEN)?;
     put_u64(out, m.link_expires_at);
     put_opt_u16(out, m.hwid_active);
     put_opt_u16(out, m.hwid_limit);
-    put_opt_str(out, m.hwid_reset_url.as_deref());
-    put_opt_str(out, m.stable_sub_id.as_deref());
+    try_put_opt_str(out, m.hwid_reset_url.as_deref(), MAX_FIELD_LEN)?;
+    try_put_opt_str(out, m.stable_sub_id.as_deref(), MAX_FIELD_LEN)?;
+    Ok(())
 }
 
 /// Decodes the `SUB_SCHEMA_V5` partner metadata tail from `src[*pos..]` into `m`.

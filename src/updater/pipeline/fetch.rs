@@ -8,6 +8,8 @@ use crate::updater::pipeline::url_guard::validate_https_url;
 pub const MAX_SIGNED_MANIFEST_BYTES: usize = 256 * 1024;
 /// Hard cap for downloaded release binary/installer assets (128 MiB).
 pub const MAX_ASSET_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
+/// Hard cap for HTTP response header blocks (32 KiB), distinct from body `SizeMismatch`.
+pub(crate) const MAX_HEADER_BYTES: usize = 32 * 1024;
 /// Network timeout for manifest fetches in milliseconds (10 seconds).
 pub const FETCH_TIMEOUT_MS: i32 = 10_000;
 /// Network timeout for release asset fetches in milliseconds (120 seconds).
@@ -15,7 +17,12 @@ pub const ASSET_FETCH_TIMEOUT_MS: i32 = 120_000;
 /// Maximum validated HTTPS redirect hops permitted per request.
 pub(crate) const MAX_REDIRECTS: usize = 5;
 pub(crate) const FETCH_USER_AGENT: &str = "new_hpw-updater/0.1";
-const MIN_REDIR_BODY_BYTES: usize = 16 * 1024;
+#[cfg(windows)]
+pub(crate) const MIN_REDIR_BODY_BYTES: usize = 16 * 1024;
+
+#[cfg(windows)]
+#[path = "fetch_win.rs"]
+mod fetch_win;
 
 /// Fetches raw signed manifest bytes over HTTPS from an allowlisted host, capped at 256 KiB.
 pub(crate) fn fetch_signed_manifest_bytes(
@@ -58,7 +65,7 @@ fn fetch_bounded(
     validate_https_url(url, trust)?;
     #[cfg(windows)]
     {
-        win_http::fetch_bounded(url, max_bytes, timeout_ms, trust)
+        fetch_win::fetch_bounded(url, max_bytes, timeout_ms, trust)
     }
     #[cfg(not(windows))]
     {
@@ -67,83 +74,19 @@ fn fetch_bounded(
     }
 }
 
-/// Extracts the first non-empty `Location` header value from raw HTTP response headers.
-pub(crate) fn extract_location(headers: &str) -> Option<&str> {
+/// Extracts a single non-empty `Location` header value; rejects duplicate or empty `Location`.
+pub(crate) fn extract_location(headers: &str) -> Result<Option<&str>, UpdateError> {
+    let mut found: Option<&str> = None;
     for line in headers.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("location") {
                 let loc = v.trim();
-                if !loc.is_empty() {
-                    return Some(loc);
+                if loc.is_empty() || found.is_some() {
+                    return Err(UpdateError::DisallowedUrl("duplicate or empty Location header"));
                 }
+                found = Some(loc);
             }
         }
     }
-    None
-}
-
-#[cfg(windows)]
-mod win_http {
-    use std::io::ErrorKind;
-
-    use crate::os::win32::ffi::constants::ERROR_MORE_DATA;
-    use crate::os::win32::ffi::winhttp::winhttp_get;
-    use crate::updater::error::UpdateError;
-    use crate::updater::pipeline::state::UpdateTrustAnchor;
-    use crate::updater::pipeline::url_guard::validate_https_url;
-
-    use super::{extract_location, FETCH_USER_AGENT, MAX_REDIRECTS, MIN_REDIR_BODY_BYTES};
-
-    pub(super) fn fetch_bounded(
-        initial_url: &str,
-        max_bytes: usize,
-        timeout_ms: i32,
-        trust: &UpdateTrustAnchor,
-    ) -> Result<Vec<u8>, UpdateError> {
-        let headers = vec![("Accept".to_owned(), "application/octet-stream".to_owned())];
-        let read_cap = max_bytes.max(MIN_REDIR_BODY_BYTES);
-        let mut current = initial_url.to_owned();
-        for _ in 0..=MAX_REDIRECTS {
-            let parsed = validate_https_url(&current, trust)?;
-            let resp = winhttp_get(
-                parsed.host,
-                parsed.port,
-                parsed.path_and_query,
-                true,
-                FETCH_USER_AGENT,
-                &headers,
-                timeout_ms,
-                read_cap,
-            )
-            .map_err(|err| {
-                if err.code() == ERROR_MORE_DATA {
-                    UpdateError::SizeMismatch {
-                        expected: max_bytes as u64,
-                        actual: (max_bytes as u64).saturating_add(1),
-                    }
-                } else {
-                    UpdateError::Io(err.to_io_error().kind())
-                }
-            })?;
-
-            if (200..300).contains(&resp.status_code) {
-                if resp.body.len() > max_bytes {
-                    return Err(UpdateError::SizeMismatch {
-                        expected: max_bytes as u64,
-                        actual: resp.body.len() as u64,
-                    });
-                }
-                return Ok(resp.body);
-            }
-            if matches!(resp.status_code, 301 | 302 | 303 | 307 | 308) {
-                let loc = extract_location(&resp.raw_headers)
-                    .ok_or(UpdateError::DisallowedUrl("redirect missing Location header"))?;
-                validate_https_url(loc, trust)?;
-                current = loc.to_owned();
-                continue;
-            }
-            return Err(UpdateError::Io(ErrorKind::Other));
-        }
-        Err(UpdateError::DisallowedUrl("too many HTTPS redirects"))
-    }
+    Ok(found)
 }

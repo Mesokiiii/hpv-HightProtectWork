@@ -19,7 +19,7 @@ pub(super) fn apply_hpw_header(meta: &mut SubscriptionMeta, key_lower: &str, val
         "x-hpw-provider-pubkey" => if let Some(pk) = parse_ed25519_pk(val) { meta.provider_pubkey = Some(pk); },
         "x-hpw-policy" => if let Some(bits) = parse_policy_u64(val) {
             let masked = bits & POLICY_SERVER_MASK;
-            meta.policy_flags = masked;
+            meta.policy_flags |= masked;
             meta.hide_settings |= (masked & POLICY_HIDE_SETTINGS) != 0;
             meta.update_always |= (masked & POLICY_UPDATE_ALWAYS) != 0;
             meta.hwid_required |= (masked & POLICY_HWID_REQUIRED) != 0;
@@ -51,9 +51,11 @@ pub(super) fn apply_hpw_header(meta: &mut SubscriptionMeta, key_lower: &str, val
 }
 
 fn apply_hwid_quota(slot: &mut Option<u16>, required: &mut bool, policy: &mut u64, val: &str) {
-    if let Ok(n) = val.parse::<u16>() {
-        *slot = Some(n);
-        if n > 0 { *required = true; }
+    if !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(n) = val.parse::<u16>() {
+            *slot = Some(n);
+            if n > 0 { *required = true; }
+        }
     }
     if parse_bool_header(val) == Some(true) {
         *required = true;
@@ -66,9 +68,13 @@ fn apply_hwid_quota(slot: &mut Option<u16>, required: &mut bool, policy: &mut u6
 fn parse_policy_u64(raw: &str) -> Option<u64> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()
+        (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u64::from_str_radix(hex, 16).ok())
+            .flatten()
     } else {
-        s.parse::<u64>().ok()
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
     }
 }
 

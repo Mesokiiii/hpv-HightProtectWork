@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::xray_launch::{
-    alloc_slot_ports, cached_xray_sha3, find_allowlisted_xray, wait_for_xray_ready,
+    alloc_slot_ports, cached_xray_sha3, find_allowlisted_xray, wait_for_xray_ready, Sha3Cache,
 };
 use crate::net::proxy::relay::{LocalProxyRelay, RelayStats};
 use crate::protocol::ServerProfile;
@@ -38,7 +38,7 @@ pub(super) struct SwitchEngine {
     relay: Option<LocalProxyRelay>,
     pending_drain: Option<JoinHandle<()>>,
     next_is_b: bool,
-    cached_sha3: Option<(PathBuf, u64, u64, [u8; 64])>,
+    cached_sha3: Sha3Cache,
 }
 
 impl SwitchEngine {
@@ -106,15 +106,12 @@ impl SwitchEngine {
             if let Some(mut old) = old_slot {
                 self.pending_drain = std::thread::Builder::new()
                     .name("hpwd-slot-drain".into())
-                    .stack_size(64 * 1024)
+                    .stack_size(256 * 1024)
                     .spawn(move || { std::thread::sleep(DRAIN_DELAY); let _ = old.supervisor.stop(); })
                     .ok();
             }
             return Ok(SwitchOutcome::Seamless { pid, slot, switch_ms: started.elapsed().as_millis(), generation });
         }
-
-        if let Some(mut old_relay) = self.relay.take() { old_relay.stop(); }
-        if let Some(mut old_slot) = self.active_slot.take() { let _ = old_slot.supervisor.stop(); }
 
         let relay = match LocalProxyRelay::start(settings.http_port, settings.socks_port, slot_http, slot_socks) {
             Ok(r) => r,
@@ -123,8 +120,8 @@ impl SwitchEngine {
                 return Err(format!("local proxy relay failed ({}/{}): {e}", settings.http_port, settings.socks_port));
             }
         };
-        self.relay = Some(relay);
-        self.active_slot = Some(new_slot);
+        if let Some(mut old_relay) = self.relay.replace(relay) { old_relay.stop(); }
+        if let Some(mut old_slot) = self.active_slot.replace(new_slot) { let _ = old_slot.supervisor.stop(); }
         self.next_is_b = slot == 'a';
         Ok(SwitchOutcome::ColdStart { pid, slot, switch_ms: started.elapsed().as_millis() })
     }

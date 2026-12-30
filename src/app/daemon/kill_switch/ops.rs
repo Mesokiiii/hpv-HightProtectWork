@@ -1,4 +1,4 @@
-//! `DaemonController` Kill Switch IPC, TUN WFP coordination, WAL sync, and Crash Lockdown logic.
+//! `DaemonController` Kill Switch IPC, TUN WFP arming/disarming, and WAL settings sync.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use crate::app::daemon::controller::DaemonController;
 use crate::app::ui::dashboard::ConnectionPhase;
 use crate::ipc::commands::IpcResponse;
-use crate::os::net::resilience::journal::FLAG_WFP_ARMED;
-use crate::os::net::resilience::{current_boot_epoch_secs, NetStateJournal};
+use crate::os::net::resilience::NetStateJournal;
 use crate::storage::ProfileStore;
 
-const LOCKDOWN_MSG: &str = "Kill Switch сработал (Lockdown): туннель прервался, трафик заблокирован";
+pub(super) const LOCKDOWN_MSG: &str =
+    "Kill Switch сработал (Lockdown): туннель прервался, трафик заблокирован";
 
 impl DaemonController {
     /// Handles `IpcCommand::SetKillSwitch`, persisting policy without clobbering UI settings.
@@ -20,14 +20,28 @@ impl DaemonController {
                 Ok(()) => {
                     self.telemetry.set_kill_switch(false);
                     self.persist_kill_switch(false);
-                    if !self.dry_run && self.telemetry.phase() != ConnectionPhase::Connected {
+                    if !self.dry_run
+                        && self.telemetry.phase() != ConnectionPhase::Connected
+                        && !self.proxy_guard.is_active()
+                        && !self.tun_gateway.is_active()
+                    {
                         if let Some(ref dir) = self.data_dir { let _ = NetStateJournal::remove(dir); }
                     }
                     self.last_message = "Kill-switch disarmed".to_string();
                     IpcResponse::Ok { message: self.last_message.clone() }
                 }
-                Err(e) => IpcResponse::Error { code: 500, message: e },
+                Err(e) => {
+                    self.telemetry.set_kill_switch(self.ks.is_armed());
+                    IpcResponse::Error { code: 500, message: e }
+                }
             };
+        }
+        if self.ks.is_lockdown() {
+            self.ks.set_desired(true);
+            self.persist_kill_switch(true);
+            self.telemetry.set_kill_switch(self.ks.is_armed());
+            self.last_message = LOCKDOWN_MSG.to_string();
+            return IpcResponse::Ok { message: self.last_message.clone() };
         }
         if self.dry_run {
             let res = self.ks.arm_dry_run();
@@ -39,11 +53,14 @@ impl DaemonController {
             let res = self.ks.arm_live(luid, servers, allow_lan, apps);
             return self.finish_ks_enable(res);
         }
-        self.ks.set_desired(true);
-        if self.ks.is_armed() && !self.ks.is_lockdown() {
-            let _ = self.ks.disarm_to_standby();
+        if self.ks.is_armed() {
+            if let Err(e) = self.ks.disarm_to_standby() {
+                self.telemetry.set_kill_switch(self.ks.is_armed());
+                return IpcResponse::Error { code: 500, message: e };
+            }
             self.telemetry.set_kill_switch(false);
         }
+        self.ks.set_desired(true);
         self.persist_kill_switch(true);
         self.last_message = "Kill-switch standby (arms automatically when TUN connects)".to_string();
         IpcResponse::Ok { message: self.last_message.clone() }
@@ -58,7 +75,10 @@ impl DaemonController {
                 self.last_message = format!("Kill-switch armed ({n} rules)");
                 IpcResponse::Ok { message: self.last_message.clone() }
             }
-            Err(e) => IpcResponse::Error { code: 500, message: e },
+            Err(e) => {
+                self.telemetry.set_kill_switch(self.ks.is_armed());
+                IpcResponse::Error { code: 500, message: e }
+            }
         }
     }
 
@@ -72,61 +92,21 @@ impl DaemonController {
     }
 
     /// Disarms live WFP back to `Standby` (if desired) or `Off`, keeping user policy intact.
-    pub(in crate::app::daemon) fn ks_disarm_to_standby(&mut self) {
-        if self.ks.is_armed() || self.ks.is_lockdown() { let _ = self.ks.disarm_to_standby(); }
-        self.telemetry.set_kill_switch(false);
-    }
-
-    /// Polls core & TUN liveness; enters `Lockdown` on unexpected TUN death when desired.
-    pub fn check_liveness(&mut self) {
-        let core_dead = self.switcher.is_active() && !self.switcher.is_core_running();
-        let tun_dead = self.tun_gateway.is_active() && !self.tun_gateway.is_running();
-        if !core_dead && !tun_dead { return; }
-        if !self.dry_run && self.tun_mode && self.ks.is_desired() {
-            self.enter_crash_lockdown();
-        } else {
-            self.teardown_session();
-            self.last_message = if tun_dead { "TUN gateway exited unexpectedly; routes restored" }
-                else { "Xray core exited unexpectedly; system proxy restored" }.to_string();
+    pub(in crate::app::daemon) fn ks_disarm_to_standby(&mut self) -> Result<(), String> {
+        if self.ks.is_armed() || self.ks.is_lockdown() {
+            if let Err(e) = self.ks.disarm_to_standby() {
+                self.telemetry.set_kill_switch(self.ks.is_armed());
+                return Err(e);
+            }
         }
-    }
-
-    /// Transitions atomically into strict loopback-only `Lockdown`, preserving `active_profile`.
-    pub(in crate::app::daemon) fn enter_crash_lockdown(&mut self) {
-        let _ = self.ks.arm_lockdown();
-        self.ks.set_last_profile(self.active_profile.clone());
-        self.reset_dataplane_in_lockdown();
-        self.last_message = LOCKDOWN_MSG.to_string();
-    }
-
-    /// Stops partial connect artifacts after a failed reconnect while preserving `Lockdown`.
-    pub(in crate::app::daemon) fn teardown_keeping_lockdown(&mut self) {
-        if !self.ks.is_lockdown() { let _ = self.ks.arm_lockdown(); }
-        self.reset_dataplane_in_lockdown();
+        self.telemetry.set_kill_switch(false);
+        Ok(())
     }
 
     /// Reloads latest WAL records (including UI-saved `settings` + `settings_v2`) if on disk.
     pub(in crate::app::daemon) fn sync_profiles_from_wal(&mut self) {
         if let Some(ref dir) = self.data_dir {
             if let Ok(fresh) = ProfileStore::open(dir.join("profiles.wal")) { self.profiles = fresh; }
-        }
-    }
-
-    fn reset_dataplane_in_lockdown(&mut self) {
-        self.telemetry.set_kill_switch(self.ks.is_armed());
-        self.tun_gateway.stop(None);
-        self.switcher.stop_all();
-        if self.proxy_guard.is_active() { let _ = self.proxy_guard.restore_original(); }
-        (self.system_proxy_addr, self.tun_mode) = (None, false);
-        self.telemetry.set_proxy_active(false);
-        self.telemetry.reset_session();
-        if !self.dry_run {
-            if let Some(ref dir) = self.data_dir {
-                let _ = NetStateJournal {
-                    flags: FLAG_WFP_ARMED, owner_pid: std::process::id(),
-                    boot_epoch_secs: current_boot_epoch_secs(), ..NetStateJournal::default()
-                }.save_atomic(dir);
-            }
         }
     }
 

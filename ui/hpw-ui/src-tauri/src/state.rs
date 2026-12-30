@@ -9,8 +9,10 @@ use new_hpw::storage::ProfileStore;
 use new_hpw::updater::pipeline::current_app_semver;
 
 use crate::commands::dto::{PqUpdatePayload, ProfileSummary, ThemeItem};
-use crate::deep_link::PendingImport;
+use crate::commands::ping_probe::cleanup_stale_probe_configs;
+use crate::deep_link::{PendingImport, PendingImportDto};
 use crate::ipc_client::{DaemonClient, IpcEndpointConfig};
+use crate::pending_queue::PendingImportVault;
 use crate::theme_proto::stylesheet_url_for_theme;
 
 /// Thread-safe backend state managed by Tauri across commands and protocol handlers.
@@ -18,7 +20,7 @@ pub struct AppBackendState {
     pub ipc: DaemonClient,
     pub data_dir: PathBuf,
     pub theme_store: ThemeStore,
-    pending_import: Mutex<Option<PendingImport>>,
+    pending_imports: PendingImportVault,
     last_update: Mutex<PqUpdatePayload>,
 }
 
@@ -26,51 +28,50 @@ impl AppBackendState {
     /// Initializes backend state using `ipc_cfg` and default user-scoped `data_dir`.
     pub fn new(ipc_cfg: IpcEndpointConfig) -> Self {
         let data_dir = default_data_dir();
+        let _ = cleanup_stale_probe_configs(&data_dir);
         let theme_store = ThemeStore::open(&data_dir);
         let initial_upd = PqUpdatePayload::idle(&current_app_semver().to_string());
         Self {
-            ipc: DaemonClient::new(ipc_cfg),
+            ipc: DaemonClient::new(ipc_cfg, data_dir.clone()),
             data_dir,
             theme_store,
-            pending_import: Mutex::new(None),
+            pending_imports: PendingImportVault::default(),
             last_update: Mutex::new(initial_upd),
         }
     }
 
-    /// Queues a redacted deep-link import awaiting explicit user confirmation.
-    pub fn set_pending_import(&self, pending: PendingImport) {
-        if let Ok(mut guard) = self.pending_import.lock() {
-            *guard = Some(pending);
-        }
+    pub fn store_pending_import(&self, pending: PendingImport, notify: bool) -> PendingImportDto {
+        self.pending_imports.insert(pending, notify)
     }
 
-    /// Peeks at any queued pending import without removing it.
-    pub fn peek_pending_import(&self) -> Option<PendingImport> {
-        self.pending_import.lock().ok().and_then(|g| g.clone())
+    pub fn queue_pending_import(&self, pending: PendingImport) -> PendingImportDto {
+        self.pending_imports.insert(pending, true)
     }
 
-    /// Atomically takes and clears any queued pending import.
-    pub fn take_pending_import(&self) -> Option<PendingImport> {
-        self.pending_import.lock().ok().and_then(|mut g| g.take())
+    pub fn peek_pending_dto(&self) -> Option<PendingImportDto> {
+        self.pending_imports.peek_dto()
     }
 
-    /// Clears pending import if its raw URI matches `uri`.
+    pub fn take_pending_dto(&self) -> Option<PendingImportDto> {
+        self.pending_imports.take_dto()
+    }
+
+    pub fn take_pending_by_id(&self, pending_id: &str) -> Option<PendingImport> {
+        self.pending_imports.take_by_id(pending_id)
+    }
+
     pub fn clear_pending_if_matches(&self, uri: &str) {
-        if let Ok(mut guard) = self.pending_import.lock() {
-            if guard.as_ref().is_some_and(|p| p.raw_uri == uri) {
-                *guard = None;
-            }
-        }
+        self.pending_imports.clear_matching(uri);
     }
 
-    /// Updates cached post-quantum update verification state.
+    pub fn clear_all_pending(&self) {
+        self.pending_imports.clear_all();
+    }
+
     pub fn set_last_update(&self, info: PqUpdatePayload) {
-        if let Ok(mut guard) = self.last_update.lock() {
-            *guard = info;
-        }
+        if let Ok(mut guard) = self.last_update.lock() { *guard = info; }
     }
 
-    /// Returns the most recent post-quantum update verification snapshot.
     pub fn last_update(&self) -> PqUpdatePayload {
         self.last_update
             .lock()
@@ -78,7 +79,6 @@ impl AppBackendState {
             .unwrap_or_else(|_| PqUpdatePayload::idle(&current_app_semver().to_string()))
     }
 
-    /// Builds sorted UI theme metadata items with OS-exact stylesheet URLs.
     pub fn list_theme_items(&self) -> Vec<ThemeItem> {
         self.theme_store
             .list_themes()
@@ -92,36 +92,23 @@ impl AppBackendState {
             .collect()
     }
 
-    /// Reads redacted profile summaries from local WAL fallback when `hpwd` is offline.
     pub fn read_local_profiles(&self) -> Vec<ProfileSummary> {
-        let wal = self.data_dir.join("profiles.wal");
-        let Ok(store) = ProfileStore::open(&wal) else {
+        let Ok(store) = ProfileStore::open(self.data_dir.join("profiles.wal")) else {
             return Vec::new();
         };
-        store
-            .list_profiles()
-            .into_iter()
-            .map(ProfileSummary::from_server_profile)
-            .collect()
+        store.list_profiles().into_iter().map(ProfileSummary::from_server_profile).collect()
     }
 }
 
 /// Converts a kebab-case theme ID (e.g. `"obsidian-pq"`) into a clean display title.
 pub fn format_theme_name(id: &str) -> String {
-    if id == "obsidian-pq" {
-        return "Obsidian PQ".to_owned();
-    }
-    if id == "default" {
-        return "Default Dark".to_owned();
-    }
+    if id == "obsidian-pq" { return "Obsidian PQ".to_owned(); }
+    if id == "default" { return "Default Dark".to_owned(); }
     id.split(['-', '_'])
         .filter(|s| !s.is_empty())
         .map(|part| {
             let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
+            chars.next().map_or_else(String::new, |f| f.to_ascii_uppercase().to_string() + chars.as_str())
         })
         .collect::<Vec<_>>()
         .join(" ")

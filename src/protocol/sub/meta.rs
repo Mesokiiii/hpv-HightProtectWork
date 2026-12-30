@@ -7,7 +7,8 @@ pub const POLICY_UPDATE_ALWAYS: u64 = 1 << 8;
 /// Policy bit 16: hardware ID binding required (`Profile-Hwid-Required`).
 pub const POLICY_HWID_REQUIRED: u64 = 1 << 16;
 /// Lower 32-bit mask permitted from server `X-HPW-Policy` headers.
-pub const POLICY_SERVER_MASK: u64 = 0x0000_0000_FFFF_FFFF;
+pub const POLICY_SERVER_MASK: u64 =
+    crate::protocol::partner::policy::PolicyFlags::PROVIDER_WRITABLE_MASK;
 
 /// Parsed subscription metadata extracted from HTTP response headers and WAL V5 records.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

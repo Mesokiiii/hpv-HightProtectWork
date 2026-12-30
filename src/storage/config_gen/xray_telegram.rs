@@ -6,6 +6,7 @@
 
 use crate::ipc::wire::json_mini::JsonVal as J;
 use crate::storage::config_gen::json_fmt::{push_kv_str, push_kv_str_array};
+use crate::storage::config_gen::xray_raw_checks::is_reserved_tag;
 use crate::storage::config_gen::xray_raw_guard::find_ci;
 
 /// Exact 9 official Telegram IPv4 CIDRs + 5 official Telegram IPv6 CIDRs.
@@ -25,10 +26,7 @@ pub const TELEGRAM_DOMAINS: &[&str] = &[
 
 /// Resolved routing target for proxy-bound rules (`outboundTag` or `balancerTag`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProxyTarget {
-    Outbound(String),
-    Balancer(String),
-}
+pub enum ProxyTarget { Outbound(String), Balancer(String) }
 
 impl ProxyTarget {
     /// Returns the JSON routing key (`"outboundTag"` or `"balancerTag"`) and tag value.
@@ -42,41 +40,48 @@ impl ProxyTarget {
 }
 
 #[inline]
-fn is_utility_outbound(proto: &str, tag: &str) -> bool {
+pub(crate) fn is_utility_outbound(proto: &str, tag: &str) -> bool {
     matches!(proto.to_ascii_lowercase().as_str(), "freedom" | "blackhole" | "loopback" | "dns")
-        || tag.eq_ignore_ascii_case("direct")
-        || tag.eq_ignore_ascii_case("block")
-        || tag.eq_ignore_ascii_case("fragment")
+        || is_reserved_tag(tag)
+}
+
+#[inline]
+fn is_proxy_outbound(o: &J) -> Option<&str> {
+    let oo = o.as_object()?;
+    let proto = find_ci(oo, "protocol").and_then(J::as_str).unwrap_or("");
+    let tag = find_ci(oo, "tag").and_then(J::as_str).unwrap_or("");
+    (!is_utility_outbound(proto, tag)).then_some(tag)
 }
 
 fn is_catch_all_rule(obj: &[(String, J)]) -> bool {
     !["ip", "domain", "protocol", "port", "inboundTag", "source", "user", "attrs"]
-        .iter()
-        .any(|k| find_ci(obj, k).is_some())
+        .iter().any(|k| find_ci(obj, k).is_some())
 }
 
-/// Deterministically resolves the active `ProxyTarget` (`balancerTag` or `outboundTag`)
-/// for raw `XrayJson` configs so Telegram Guard and user Proxy rules never reference a
-/// nonexistent `"proxy"` tag. Synthesizes `"tag":"proxy"` on the first non-utility
-/// outbound if it omitted `"tag"`.
+fn balancer_matches_proxy(b: &J, outbounds: &[J]) -> bool {
+    let Some(obj) = b.as_object() else { return false; };
+    let sel_ok = find_ci(obj, "selector").and_then(J::as_array).is_some_and(|sels| {
+        sels.iter().filter_map(J::as_str).any(|pref| {
+            outbounds.iter().filter_map(is_proxy_outbound).any(|tag| tag.starts_with(pref))
+        })
+    });
+    sel_ok || find_ci(obj, "fallbackTag").and_then(J::as_str)
+        .is_some_and(|fb| outbounds.iter().filter_map(is_proxy_outbound).any(|tag| tag == fb))
+}
+
+/// Deterministically resolves the active `ProxyTarget` from sanitized outbounds, balancers,
+/// and rules without ever returning a dangling `"proxy"` tag.
 pub(crate) fn resolve_proxy_target(
     outbounds: &mut [J], balancers: Option<&[J]>, raw_rules: Option<&[J]>,
 ) -> ProxyTarget {
-    let valid_bal = |t: &str| {
-        balancers.is_some_and(|bs| bs.iter().any(|b| b.get("tag").and_then(J::as_str) == Some(t)))
-    };
-    let valid_out = |t: &str| {
-        outbounds.iter().any(|o| {
-            let tag = o.get("tag").and_then(J::as_str).unwrap_or("");
-            let proto = o.get("protocol").and_then(J::as_str).unwrap_or("");
-            tag == t && !is_utility_outbound(proto, tag)
-        })
-    };
-
+    let valid_bal = |t: &str| balancers.is_some_and(|bs| bs.iter().any(|b| {
+        b.as_object().and_then(|o| find_ci(o, "tag")).and_then(J::as_str) == Some(t)
+            && balancer_matches_proxy(b, outbounds)
+    }));
+    let valid_out = |t: &str| outbounds.iter().filter_map(is_proxy_outbound).any(|tag| tag == t);
     if let Some(rules) = raw_rules {
         for r in rules.iter().rev() {
-            let Some(obj) = r.as_object() else { continue };
-            if !is_catch_all_rule(obj) { continue; }
+            let Some(obj) = r.as_object().filter(|o| is_catch_all_rule(o)) else { continue };
             if let Some(bt) = find_ci(obj, "balancerTag").and_then(J::as_str).filter(|t| valid_bal(t)) {
                 return ProxyTarget::Balancer(bt.to_owned());
             }
@@ -85,23 +90,21 @@ pub(crate) fn resolve_proxy_target(
             }
         }
     }
-
-    if let Some(bt) = balancers.and_then(|bs| bs.first()).and_then(|b| b.get("tag")).and_then(J::as_str) {
-        return ProxyTarget::Balancer(bt.to_owned());
-    }
-
+    if let Some(bt) = balancers.and_then(|bs| {
+        bs.iter().find(|b| balancer_matches_proxy(b, outbounds))
+            .and_then(J::as_object).and_then(|o| find_ci(o, "tag")).and_then(J::as_str)
+    }) { return ProxyTarget::Balancer(bt.to_owned()); }
     for o in outbounds.iter_mut() {
-        let Some(obj) = o.as_object() else { continue };
-        let proto = obj.iter().find(|(k, _)| k == "protocol").and_then(|(_, v)| v.as_str()).unwrap_or("");
-        let tag = obj.iter().find(|(k, _)| k == "tag").and_then(|(_, v)| v.as_str()).unwrap_or("");
-        if is_utility_outbound(proto, tag) { continue; }
-        if !tag.is_empty() { return ProxyTarget::Outbound(tag.to_owned()); }
+        let Some(tag) = is_proxy_outbound(o).map(str::to_owned) else { continue };
+        if !tag.is_empty() { return ProxyTarget::Outbound(tag); }
         if let J::Object(ref mut entries) = o {
             entries.insert(0, ("tag".into(), J::Str("proxy".into())));
             return ProxyTarget::Outbound("proxy".into());
         }
     }
-    ProxyTarget::Outbound("proxy".into())
+    outbounds.iter().find_map(|o| {
+        find_ci(o.as_object()?, "tag").and_then(J::as_str).filter(|t| !is_reserved_tag(t)).map(str::to_owned)
+    }).map_or_else(|| ProxyTarget::Outbound("direct".into()), ProxyTarget::Outbound)
 }
 
 /// Appends the two Telegram Guard rules (official CIDRs + official domains) onto a JSON rules string.

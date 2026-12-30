@@ -7,7 +7,7 @@ use core::ptr;
 pub use super::kernel32::LocalFree;
 pub use super::registry::*;
 #[cfg(windows)]
-use super::types::to_wide_null;
+use super::types::try_to_wide_null;
 use super::types::{
     BOOL, DWORD, HANDLE, LPCWSTR, LPVOID, LPWSTR, SECURITY_ATTRIBUTES, ULONG,
 };
@@ -76,7 +76,7 @@ impl SecurityDescriptor {
     /// Parses an SDDL string (e.g. `"D:P(A;;GA;;;OW)(A;;GA;;;SY)"`) into a security descriptor.
     #[cfg(windows)]
     pub fn from_sddl(sddl: &str) -> Result<Self, Win32Error> {
-        let wide = to_wide_null(sddl);
+        let wide = try_to_wide_null(sddl)?;
         let mut sd_ptr: LPVOID = ptr::null_mut();
         let mut sd_size: ULONG = 0;
         // SAFETY: `wide` is NUL-terminated UTF-16; output pointers are valid stack locations.

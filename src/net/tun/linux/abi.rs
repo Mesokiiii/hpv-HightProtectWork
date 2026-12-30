@@ -25,6 +25,8 @@ pub const SOL_SOCKET: i32 = 1;
 pub const SO_RCVBUF: i32 = 8;
 
 pub const EPERM: i32 = 1;
+pub const ENOENT: i32 = 2;
+pub const ESRCH: i32 = 3;
 pub const EINTR: i32 = 4;
 pub const EAGAIN: i32 = 11;
 pub const EEXIST: i32 = 17;

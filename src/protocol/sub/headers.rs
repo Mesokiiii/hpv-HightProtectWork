@@ -45,13 +45,13 @@ impl SubscriptionMeta {
                 }
             }
             "profile-update-interval" => {
-                if let Ok(h) = val.parse::<u32>() {
+                if let Some(h) = parse_u32_strict(val) {
                     self.update_interval_hours = Some(h);
                 }
             }
             "subscription-update-interval" | "update-interval" => {
                 if self.update_interval_hours.is_none() {
-                    if let Ok(h) = val.parse::<u32>() {
+                    if let Some(h) = parse_u32_strict(val) {
                         self.update_interval_hours = Some(h);
                     }
                 }
@@ -79,13 +79,9 @@ impl SubscriptionMeta {
                 }
             }
             "profile-hwid-required" | "x-hwid-required" | "subscription-always-hwid-enable" => {
-                if let Some(b) = parse_bool_header(val) {
-                    self.hwid_required = b;
-                    if b {
-                        self.policy_flags |= POLICY_HWID_REQUIRED;
-                    } else {
-                        self.policy_flags &= !POLICY_HWID_REQUIRED;
-                    }
+                if parse_bool_header(val) == Some(true) {
+                    self.hwid_required = true;
+                    self.policy_flags |= POLICY_HWID_REQUIRED;
                 }
             }
             "x-hwid-not-supported" => {
@@ -96,13 +92,9 @@ impl SubscriptionMeta {
                 upsert_extra_header(&mut self.extra_headers, &lower, val);
             }
             "hide-settings" | "x-hide-settings" => {
-                if let Some(b) = parse_bool_header(val) {
-                    self.hide_settings = b;
-                    if b {
-                        self.policy_flags |= POLICY_HIDE_SETTINGS;
-                    } else {
-                        self.policy_flags &= !POLICY_HIDE_SETTINGS;
-                    }
+                if parse_bool_header(val) == Some(true) {
+                    self.hide_settings = true;
+                    self.policy_flags |= POLICY_HIDE_SETTINGS;
                 }
             }
             _ => upsert_extra_header(&mut self.extra_headers, &lower, val),
@@ -116,6 +108,7 @@ impl SubscriptionMeta {
             let Some(eq) = seg.find('=') else { continue };
             let key = seg[..eq].trim();
             let int_part = seg[eq + 1..].trim().split('.').next().unwrap_or("");
+            if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) { continue; }
             let Ok(num) = int_part.parse::<u64>() else { continue };
             if ascii_eq_ignore_case(key, "upload") { self.upload = num; }
             else if ascii_eq_ignore_case(key, "download") { self.download = num; }
@@ -123,4 +116,11 @@ impl SubscriptionMeta {
             else if ascii_eq_ignore_case(key, "expire") { self.expire = num; }
         }
     }
+}
+
+#[inline]
+fn parse_u32_strict(val: &str) -> Option<u32> {
+    (!val.is_empty() && val.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| val.parse::<u32>().ok())
+        .flatten()
 }

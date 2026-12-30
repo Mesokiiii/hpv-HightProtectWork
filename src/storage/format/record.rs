@@ -51,54 +51,52 @@ pub struct WalRecord {
 /// Encodes a [`WalRecord`] into a newly allocated verified wire frame.
 pub fn encode_record(record: &WalRecord) -> Result<Vec<u8>, StorageError> {
     let mut out = Vec::with_capacity(checked_frame_len(record.payload.len())?);
-    encode_record_into(record, &mut out)?;
+    encode_parts_into(record.seq, record.kind, &record.payload, &mut out)?;
     Ok(out)
 }
 
 /// Appends a verified wire frame for `record` onto `out` without extra allocations.
-/// Compresses payloads `>= COMPRESS_THRESHOLD` when strictly smaller (`KIND_FLAG_COMPRESSED`).
 pub fn encode_record_into(record: &WalRecord, out: &mut Vec<u8>) -> Result<(), StorageError> {
-    let raw_len = record.payload.len();
-    let total = checked_frame_len(raw_len)?;
-    if (record.kind & KIND_FLAG_COMPRESSED) != 0 {
-        return Err(StorageError::InvalidFormat("record kind bit 15 is reserved"));
-    }
-    out.reserve(total);
-    let start = out.len();
-    let payload_off = start + HEADER_LEN;
+    encode_parts_into(record.seq, record.kind, &record.payload, out)
+}
 
-    let mut wire_kind = record.kind;
+/// Appends a verified wire frame for raw `(seq, kind, payload)` without cloning `payload`.
+pub(crate) fn encode_parts_into(
+    seq: u64,
+    rec_kind: u16,
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), StorageError> {
+    let raw_len = payload.len();
+    let total = checked_frame_len(raw_len)?;
+    if (rec_kind & KIND_FLAG_COMPRESSED) != 0 { return Err(StorageError::InvalidFormat("record kind bit 15 is reserved")); }
+    out.reserve(total);
+    let (start, payload_off) = (out.len(), out.len() + HEADER_LEN);
+    let mut wire_kind = rec_kind;
     let wire_len = if raw_len >= COMPRESS_THRESHOLD {
         out.resize(payload_off + raw_len, 0);
-        let (compressed, n) =
-            compress_if_beneficial(&record.payload, &mut out[payload_off..payload_off + raw_len])
-                .map_err(|_| StorageError::InvalidFormat("WAL payload compression failed"))?;
-        if compressed {
-            wire_kind |= KIND_FLAG_COMPRESSED;
-        }
+        let (compressed, n) = compress_if_beneficial(payload, &mut out[payload_off..payload_off + raw_len])
+            .map_err(|_| StorageError::InvalidFormat("WAL payload compression failed"))?;
+        if compressed { wire_kind |= KIND_FLAG_COMPRESSED; }
         out.truncate(payload_off + n);
         n
     } else {
         out.resize(payload_off, 0);
-        out.extend_from_slice(&record.payload);
+        out.extend_from_slice(payload);
         raw_len
     };
-
     store_u32_le(&mut out[start..], WAL_MAGIC);
-    store_u64_le(&mut out[start + 4..], record.seq);
+    store_u64_le(&mut out[start + 4..], seq);
     store_u16_le(&mut out[start + 12..], wire_kind);
     store_u32_le(&mut out[start + 14..], wire_len as u32);
-
     let body = &out[start..];
-    let checksum = crc32c(body);
-    let digest = blake3_hash(body);
+    let (checksum, digest) = (crc32c(body), blake3_hash(body));
     out.extend_from_slice(&checksum.to_le_bytes());
     out.extend_from_slice(&digest[..16]);
     Ok(())
 }
 
 /// Decodes and verifies a single [`WalRecord`] from the prefix of `buf`.
-/// Backward-compatible with uncompressed records; transparently decompresses flagged payloads.
 pub fn decode_record(buf: &[u8]) -> Result<(WalRecord, usize), StorageError> {
     if buf.len() < HEADER_LEN {
         return Err(StorageError::TruncatedRecord);
@@ -118,7 +116,6 @@ pub fn decode_record(buf: &[u8]) -> Result<(WalRecord, usize), StorageError> {
     if buf.len() < total_len {
         return Err(StorageError::TruncatedRecord);
     }
-
     let body = &buf[..body_end];
     let expected_crc = load_u32_le(&buf[body_end..]);
     let actual_crc = crc32c(body);
@@ -132,7 +129,6 @@ pub fn decode_record(buf: &[u8]) -> Result<(WalRecord, usize), StorageError> {
     if !ct_eq_16(&expected_tag, &actual_tag) {
         return Err(StorageError::HashMismatch { seq });
     }
-
     let is_comp = (raw_kind & KIND_FLAG_COMPRESSED) != 0;
     let payload = decompress_framed(is_comp, &buf[HEADER_LEN..body_end], MAX_PAYLOAD_LEN)
         .map_err(|_| StorageError::CorruptRecord { seq, reason: "invalid compressed payload" })?;

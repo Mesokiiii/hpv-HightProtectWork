@@ -61,6 +61,17 @@ pub fn to_wide_null(s: &str) -> Vec<u16> {
     wide
 }
 
+/// Encodes a UTF-8 `&str` into NUL-terminated UTF-16, rejecting embedded `'\0'` bytes.
+#[inline]
+pub fn try_to_wide_null(s: &str) -> Result<Vec<u16>, crate::os::win32::Win32Error> {
+    if s.as_bytes().contains(&0) {
+        return Err(crate::os::win32::Win32Error::from_code(
+            super::constants::ERROR_INVALID_PARAMETER,
+        ));
+    }
+    Ok(to_wide_null(s))
+}
+
 /// Decodes a UTF-16 buffer up to the first NUL terminator (or slice end) into a `String`.
 #[inline]
 pub fn from_wide_null(buf: &[u16]) -> String {

@@ -6,7 +6,9 @@ pub mod device_auth;
 pub mod manifest;
 pub mod policy;
 pub mod tier_a;
+mod tier_a_codec;
 pub mod tier_b;
+mod tier_b_kdf;
 
 #[cfg(test)]
 mod tests;

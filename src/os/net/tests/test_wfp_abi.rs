@@ -12,6 +12,7 @@ use crate::os::net::proxy::wininet_ffi::{
 use crate::os::net::service::scm_ffi::SERVICE_STATUS;
 use crate::os::net::wfp::app_id::normalize_wfp_app_path;
 use crate::os::net::wfp::compile::{ipv4_prefix_mask, ipv4_to_wfp_host_u32};
+use crate::os::net::wfp::filter_types::FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;
 use crate::os::net::wfp::errors::{
     check_wfp, format_wfp_error, E_ACCESSDENIED, ERROR_SERVICE_NOT_ACTIVE, FWP_E_ALREADY_EXISTS,
     RPC_S_SERVER_UNAVAILABLE,
@@ -28,6 +29,7 @@ use crate::os::net::OsNetError;
 
 #[test]
 fn win32_constants_match_sdk() {
+    assert_eq!(FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, 0x0000_0002);
     assert_eq!(FWPM_SESSION_FLAG_DYNAMIC, 0x0000_0001);
     assert_eq!(FWP_BYTE_BLOB_TYPE, 12);
     assert_eq!(IPPROTO_ICMPV6, 58);
@@ -92,6 +94,8 @@ fn dynamic_sublayer_guids_app_paths_and_error_decoding() {
 
     assert_eq!(normalize_wfp_app_path(Path::new(r"\\?\C:\bin\xray.exe")).unwrap(), r"C:\bin\xray.exe");
     assert_eq!(normalize_wfp_app_path(Path::new(r"\\?\UNC\srv\share\xray.exe")).unwrap(), r"\\srv\share\xray.exe");
+    assert!(normalize_wfp_app_path(Path::new(r"\\?\GLOBALROOT\Device\HarddiskVolume1\xray.exe")).is_err());
+    assert!(normalize_wfp_app_path(Path::new(r"\\?\globalroot\x")).is_err());
     assert!(normalize_wfp_app_path(Path::new("")).is_err());
 
     let e_acc = check_wfp("FwpmEngineOpen0", E_ACCESSDENIED).unwrap_err();

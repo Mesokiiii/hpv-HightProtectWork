@@ -3,6 +3,7 @@
 
 use crate::crypto::classical::fe25519::Fe;
 use crate::lowlevel::ct::ct_eq_32;
+use crate::lowlevel::memory::Zeroize;
 use super::consts::{FE_BT, FE_BX, FE_BY, FE_D, FE_D2};
 use super::coords::{CachedPoint, CompletedPoint, ProjPoint};
 
@@ -30,14 +31,16 @@ impl ExtPoint {
 
     /// Curve negation `-(X, Y, Z, T) = (-X, Y, Z, -T)`.
     #[inline(always)]
-    pub fn neg(&self) -> Self {
-        Self { x: self.x.neg(), y: self.y, z: self.z, t: self.t.neg() }
-    }
+    pub fn neg(&self) -> Self { Self { x: self.x.neg(), y: self.y, z: self.z, t: self.t.neg() } }
 
     /// Drops `T` to form a projective point `(X:Y:Z)` for fast `4S+3M` doublings.
     #[inline(always)]
-    pub const fn to_proj(&self) -> ProjPoint {
-        ProjPoint { x: self.x, y: self.y, z: self.z }
+    pub const fn to_proj(&self) -> ProjPoint { ProjPoint { x: self.x, y: self.y, z: self.z } }
+
+    /// Returns `true` iff `self` lies in the small-order torsion subgroup (`[8] * self == O`).
+    #[inline]
+    pub fn is_small_order(&self) -> bool {
+        self.to_proj().double().to_proj().double().to_proj().double().to_ext().ct_eq(&Self::identity())
     }
 
     /// Constant-time conditional assignment: `if choice != 0 { *self = *other }`.
@@ -84,7 +87,10 @@ impl ExtPoint {
             acc = double4(&acc);
             acc = acc.add(&ct_lookup(&table, byte & 0x0f));
         }
-        acc
+        let out = acc;
+        for pt in table.iter_mut() { pt.x.zeroize(); pt.y.zeroize(); pt.z.zeroize(); pt.t.zeroize(); }
+        acc.x.zeroize(); acc.y.zeroize(); acc.z.zeroize(); acc.t.zeroize();
+        out
     }
 
     /// Compresses point into canonical 32-byte RFC 8032 encoding.

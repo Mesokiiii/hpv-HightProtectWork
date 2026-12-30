@@ -62,11 +62,16 @@ impl PolicyFlags {
     pub const fn with(self, mask: u64) -> Self { Self(self.0 | mask) }
 
     /// Parses comma-separated flag names (case-insensitive, `-` or `_`), `0x` hex, or decimal masks.
+    /// Rejects `+` prefixes and upper 32-bit client provenance bits.
     pub fn parse_csv(spec: &str) -> Result<Self, String> {
         let mut bits = 0u64;
         for tok in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
-                bits |= u64::from_str_radix(hex, 16).map_err(|_| format!("invalid hex policy flag: '{tok}'"))?;
+                if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!("invalid hex policy flag: '{tok}'"));
+                }
+                bits |= u64::from_str_radix(hex, 16)
+                    .map_err(|_| format!("invalid hex policy flag: '{tok}'"))?;
             } else if tok.bytes().all(|b| b.is_ascii_digit()) {
                 bits |= tok.parse::<u64>().map_err(|_| format!("invalid decimal policy flag: '{tok}'"))?;
             } else {
@@ -74,16 +79,15 @@ impl PolicyFlags {
                     .ok_or_else(|| format!("unknown policy flag: '{tok}'"))?;
             }
         }
+        if (bits & !Self::PROVIDER_WRITABLE_MASK) != 0 {
+            return Err("provider policy cannot set client provenance bits".into());
+        }
         Ok(Self(bits))
     }
 
     /// Parses provider-supplied CSV/hex/decimal policy, rejecting `PROV_*` and upper-32 bits.
     pub fn parse_provider_csv(spec: &str) -> Result<Self, String> {
-        let parsed = Self::parse_csv(spec)?;
-        if (parsed.0 & !Self::PROVIDER_WRITABLE_MASK) != 0 {
-            return Err("provider policy cannot set client provenance bits".into());
-        }
-        Ok(parsed)
+        Self::parse_csv(spec)
     }
 
     /// Returns canonical names of all known flags currently set.

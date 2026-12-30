@@ -11,21 +11,22 @@ use crate::os::net::resilience::heal::heal_network_state;
 use crate::os::net::resilience::journal::{NetStateJournal, FLAG_PROXY_MUTATED, FLAG_ROUTES_MUTATED, FLAG_WFP_ARMED};
 use crate::os::net::resilience::signals::{is_shutdown_signaled, shutdown_signal_reason, ShutdownReason};
 
-/// Parses optional `--dry-run` flag for `--net-heal` / `--recover`.
+/// Parses optional `--dry-run` and `--force` flags for `--net-heal` / `--recover`.
 pub fn parse_net_heal_args<I: Iterator<Item = String>>(args: &mut I) -> Result<CliCommand, String> {
-    let mut dry_run = false;
+    let (mut dry_run, mut force) = (false, false);
     for arg in args {
         match arg.as_str() {
             "--dry-run" | "-n" => dry_run = true,
-            other => return Err(format!("unknown option '{other}' for net-heal (expected --dry-run)")),
+            "--force" => force = true,
+            other => return Err(format!("unknown option '{other}' for net-heal (expected --dry-run|--force)")),
         }
     }
-    Ok(CliCommand::NetHeal { dry_run })
+    Ok(CliCommand::NetHeal { dry_run, force })
 }
 
-/// Executes `--net-heal [--dry-run]` (`--recover`) and prints the full recovery summary.
-pub fn run_net_heal(dry_run: bool) -> i32 {
-    match heal_network_state(&default_data_dir(), true, dry_run) {
+/// Executes `--net-heal [--dry-run] [--force]` (`--recover`) and prints the recovery summary.
+pub fn run_net_heal(dry_run: bool, force: bool) -> i32 {
+    match heal_network_state(&default_data_dir(), force, dry_run) {
         Ok(report) => { println!("{}", report.format_summary()); 0 }
         Err(err) => { eprintln!("net-heal error: {err}"); 1 }
     }

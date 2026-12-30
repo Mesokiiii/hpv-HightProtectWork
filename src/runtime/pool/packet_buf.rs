@@ -65,9 +65,13 @@ impl PacketBuf {
         n
     }
 
-    /// Resets the active length to zero without zeroing backing bytes.
+    /// Zeroizes active payload bytes and resets the active length to zero.
     #[inline]
     pub fn clear(&mut self) {
+        let end = (self.len as usize).min(PACKET_BUF_CAP);
+        if end > 0 {
+            crate::lowlevel::memory::zeroize_bytes(&mut self.data[..end]);
+        }
         self.len = 0;
     }
 }

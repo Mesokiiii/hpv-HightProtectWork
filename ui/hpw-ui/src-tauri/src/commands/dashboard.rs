@@ -32,7 +32,7 @@ pub fn get_dashboard_state(state: State<'_, AppBackendState>) -> Result<Dashboar
     let active_theme = state.theme_store.active_theme();
     let active_theme_url = stylesheet_url_for_theme(&active_theme);
     let themes = state.list_theme_items();
-    let pending_import = state.peek_pending_import();
+    let pending_import = state.peek_pending_dto();
     let mut pq_update = state.last_update();
 
     let batch = [

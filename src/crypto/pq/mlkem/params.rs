@@ -98,6 +98,7 @@ pub const fn csubq(a: i16) -> i16 {
 /// Uses fixed-point reciprocal multiplication (zero division instructions).
 #[inline(always)]
 pub const fn compress_d(x: u16, d: u32) -> u16 {
+    debug_assert!(d >= 1 && d <= 11);
     const RECIP_3329: u64 = 20_642_679; // ceil(2^36 / 3329)
     let num = ((x as u64) << d) + ((Q as u64) >> 1);
     (((num * RECIP_3329) >> 36) as u16) & ((1u16 << d) - 1)
@@ -106,5 +107,6 @@ pub const fn compress_d(x: u16, d: u32) -> u16 {
 /// Exact `Decompress_d(y)` for `y in [0, 2^d - 1]` and `d in 1..=11`.
 #[inline(always)]
 pub const fn decompress_d(y: u16, d: u32) -> i16 {
+    debug_assert!(d >= 1 && d <= 11);
     (((y as u32) * (Q as u32) + (1u32 << (d - 1))) >> d) as i16
 }

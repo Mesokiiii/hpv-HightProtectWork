@@ -1,6 +1,6 @@
 //! Crash-safe RAII `ProxyGuard` managing WinINet system HTTP proxy settings.
 //!
-//! Automatically restores direct mode (`PROXY_TYPE_DIRECT`) on `Drop` if active.
+//! Automatically restores the original captured proxy snapshot on `Drop` if active.
 
 use super::restore::{ProxyPlan, ProxySnapshot};
 use super::wininet_ops::{apply_plan_live, query_snapshot_live};
@@ -50,7 +50,7 @@ impl ProxyGuard {
             let captured = if self.dry_run {
                 self.current.clone()
             } else {
-                query_snapshot_live().unwrap_or_else(|_| ProxySnapshot::direct())
+                query_snapshot_live()?
             };
             self.original = Some(captured);
         }
@@ -120,8 +120,8 @@ impl Default for ProxyGuard {
 impl Drop for ProxyGuard {
     fn drop(&mut self) {
         if self.active {
-            // Crash-safe RAII cleanup: always restore direct mode automatically on drop.
-            let _ = self.disable_direct();
+            // Crash-safe RAII cleanup: restore original captured proxy snapshot on drop.
+            let _ = self.restore_original();
         }
     }
 }

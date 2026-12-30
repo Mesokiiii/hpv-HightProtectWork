@@ -1,6 +1,8 @@
 //! Unit tests for the dashboard view model, theme constants, and telemetry snapshots.
 
-use super::dashboard::{format_bytes, ConnectionPhase, DashboardState, PQ_CIPHER_SUITE};
+use super::dashboard::{format_bytes, sanitize_ui_line, ConnectionPhase, DashboardState, PQ_CIPHER_SUITE};
+use super::win32_controls::decode_utf16_no_split_surrogate;
+use super::win32_events::is_https_subscription_url;
 use crate::app::daemon::stats::EngineTelemetry;
 
 #[test]
@@ -75,4 +77,22 @@ fn engine_telemetry_atomic_updates_and_reset() {
     assert_eq!(after.tx_bytes, 0);
     assert_eq!(after.rx_bytes, 0);
     assert_eq!(after.ipc_requests, 1);
+}
+
+#[test]
+fn ui_url_line_and_utf16_surrogate_guards() {
+    assert!(is_https_subscription_url("https://sub.example.com/a"));
+    assert!(is_https_subscription_url("HTTPS://sub.example.com/a"));
+    assert!(!is_https_subscription_url("http://sub.example.com/a"));
+    assert!(!is_https_subscription_url("vless://uuid@example.com:443"));
+
+    assert_eq!(sanitize_ui_line("ok\0fake\r\nline"), "okfakeline");
+    let mut state = DashboardState::default();
+    state.active_profile = "node\r\nFAKE".into();
+    assert!(!state.banner_line().contains('\n'));
+    assert!(!state.banner_line().contains('\r'));
+
+    // Valid pair (U+1F600) followed by truncated lone high surrogate (0xD83D).
+    assert_eq!(decode_utf16_no_split_surrogate(&[0xD83D, 0xDE00, 0xD83D]), "😀");
+    assert_eq!(decode_utf16_no_split_surrogate(&[b'a' as u16, 0, b'b' as u16]), "a");
 }

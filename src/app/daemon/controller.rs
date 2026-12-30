@@ -21,6 +21,7 @@ pub(super) struct LazyRouter(OnceLock<Box<RoutingEngine>>);
 
 impl LazyRouter {
     #[inline] const fn new() -> Self { Self(OnceLock::new()) }
+    pub(super) fn replace(&mut self, next: RoutingEngine) { self.0 = OnceLock::new(); let _ = self.0.set(Box::new(next)); }
 
     #[cold] #[inline(never)]
     fn init_default() -> Box<RoutingEngine> {

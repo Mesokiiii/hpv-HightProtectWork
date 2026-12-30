@@ -4,14 +4,21 @@ use std::{thread, time::{Duration, Instant}};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
+/// Validates that an interface name matches `[A-Za-z0-9_-]{1,15}` (prevents path/arg injection).
+pub(crate) fn validate_ifname(ifname: &str) -> Result<(), String> {
+    let b = ifname.as_bytes();
+    if b.is_empty() || b.len() > 15 || !b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+        return Err("interface name must match [A-Za-z0-9_-]{1,15}".into());
+    }
+    Ok(())
+}
+
 /// Polls until OS exposes TUN interface `ifname` and returns `(if_index, if_luid)`.
 ///
 /// On Windows, `if_luid` is the kernel `NET_LUID` from `ConvertInterfaceAliasToLuid`,
 /// ready to pass directly into WFP `KillSwitchConfig::tun_luid`.
 pub fn wait_for_tun_interface_luid(ifname: &str, timeout: Duration) -> Result<(u32, u64), String> {
-    if ifname.is_empty() || ifname.as_bytes().contains(&0) {
-        return Err("invalid TUN alias".into());
-    }
+    validate_ifname(ifname)?;
     #[cfg(windows)]
     let probe = {
         use core::mem;

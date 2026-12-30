@@ -1,11 +1,12 @@
 //! Filesystem containment: symlink rejection on every path component,
 //! canonical prefix containment, bounded reads, and installed-theme listing.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::quota::{validate_theme_id, ThemeError};
+use super::store_io::open_no_follow_read;
 
 #[inline]
 pub(super) fn map_io(err: std::io::Error) -> ThemeError {
@@ -91,9 +92,9 @@ pub(super) fn canonical_confined_read(
     read_bounded(&canon_target, max_bytes)
 }
 
-/// Reads at most `max_bytes` from `path`, returning `QuotaExceeded` if larger.
+/// Reads at most `max_bytes` from `path` (`O_NOFOLLOW` on Unix), returning `QuotaExceeded` if larger.
 pub(super) fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ThemeError> {
-    let file = File::open(path).map_err(map_io)?;
+    let file = open_no_follow_read(path).map_err(map_io)?;
     let mut buf = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)
@@ -124,12 +125,17 @@ pub(super) fn list_installed_dirs(root: &Path) -> Vec<String> {
     out
 }
 
-/// Deletes `<root>/<theme_id>` after verifying neither `root` nor `theme_id` is a symlink.
+/// Deletes `<root>/<theme_id>` after verifying canonical containment and no symlinks.
 pub(super) fn remove_confined_theme(root: &Path, theme_id: &str) -> Result<(), ThemeError> {
     reject_symlink(root)?;
     let theme_dir = root.join(theme_id);
     if !reject_symlink(&theme_dir)?.is_dir() {
         return Err(ThemeError::NotFound);
     }
-    fs::remove_dir_all(&theme_dir).map_err(|e| ThemeError::Io(e.to_string()))
+    let canon_root = fs::canonicalize(root).map_err(map_io)?;
+    let canon_theme = fs::canonicalize(&theme_dir).map_err(map_io)?;
+    if !canon_theme.starts_with(&canon_root) || canon_theme == canon_root {
+        return Err(ThemeError::SymlinkRejected);
+    }
+    fs::remove_dir_all(&canon_theme).map_err(|e| ThemeError::Io(e.to_string()))
 }

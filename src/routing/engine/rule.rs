@@ -116,3 +116,31 @@ pub const fn is_private_v6(ip: [u8; 16]) -> bool {
     }
     false
 }
+
+/// Extracts IPv4 octets from an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`).
+#[inline]
+pub(crate) const fn unwrap_v4_mapped(ip: [u8; 16]) -> Option<[u8; 4]> {
+    if ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0 && ip[4] == 0 && ip[5] == 0
+        && ip[6] == 0 && ip[7] == 0 && ip[8] == 0 && ip[9] == 0
+        && ip[10] == 0xFF && ip[11] == 0xFF
+    {
+        Some([ip[12], ip[13], ip[14], ip[15]])
+    } else {
+        None
+    }
+}
+
+/// Parses an IP target string, stripping outer `[...]` brackets and IPv6 `%zone_id`.
+#[inline]
+pub(crate) fn parse_ip_target(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let bare = inner.split_once('%').map_or(inner, |(addr, _)| addr);
+        return bare.parse::<std::net::Ipv6Addr>().ok().map(std::net::IpAddr::V6);
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return Some(ip);
+    }
+    let (addr, _zone) = trimmed.split_once('%')?;
+    addr.parse::<std::net::Ipv6Addr>().ok().map(std::net::IpAddr::V6)
+}

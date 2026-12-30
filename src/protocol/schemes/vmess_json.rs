@@ -57,6 +57,9 @@ where
     if i >= b.len() || b[i] != b'}' {
         return Err(ProtocolError::InvalidJson("unclosed '{'"));
     }
+    if skip_ws(b, i + 1) != b.len() {
+        return Err(ProtocolError::InvalidJson("trailing garbage after '}'"));
+    }
     Ok(())
 }
 
@@ -69,7 +72,7 @@ fn skip_ws(b: &[u8], mut i: usize) -> usize {
 }
 
 fn skip_nested(b: &[u8], mut i: usize) -> Result<usize, ProtocolError> {
-    let mut depth: usize = 0;
+    let mut stack: Vec<u8> = Vec::new();
     while i < b.len() {
         match b[i] {
             b'"' => {
@@ -77,10 +80,17 @@ fn skip_nested(b: &[u8], mut i: usize) -> Result<usize, ProtocolError> {
                 i = ni;
                 continue;
             }
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
+            b'{' | b'[' => {
+                if stack.len() >= 64 {
+                    return Err(ProtocolError::InvalidJson("nesting too deep"));
+                }
+                stack.push(if b[i] == b'{' { b'}' } else { b']' });
+            }
+            c @ (b'}' | b']') => {
+                if stack.pop() != Some(c) {
+                    return Err(ProtocolError::InvalidJson("mismatched nested bracket"));
+                }
+                if stack.is_empty() {
                     return Ok(i + 1);
                 }
             }

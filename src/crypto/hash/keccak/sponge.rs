@@ -18,7 +18,10 @@ pub struct Sponge<const RATE: usize> {
 impl<const RATE: usize> Sponge<RATE> {
     /// Creates a zero-initialized sponge ready for absorption.
     #[inline]
-    pub const fn new() -> Self { Self { state: [0u64; 25], pos: 0 } }
+    pub const fn new() -> Self {
+        const { assert!(RATE > 0 && RATE <= 200 && RATE % 8 == 0); }
+        Self { state: [0u64; 25], pos: 0 }
+    }
 
     /// Absorbs arbitrary-length `data` into the sponge state.
     pub fn absorb(&mut self, mut data: &[u8]) {

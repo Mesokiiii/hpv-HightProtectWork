@@ -65,7 +65,7 @@ export const isSafeThemeHref = (url) => {
 export function parseUriPreview(raw) {
   const s = String(raw || '').trim();
   const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(s);
-  if (!m) throw new Error('Некорректная ссылка');
+  if (!m) throw new Error(window.HPW_I18N?.t?.('err.badUrl') || 'Invalid link');
   const scheme = m[1].toLowerCase();
   if (scheme === 'http' || scheme === 'https' || scheme === 'happ') {
     const clean = scheme === 'happ' ? s.replace(/^happ:\/\/add\//i, '') : s;
@@ -75,11 +75,13 @@ export function parseUriPreview(raw) {
     } catch {}
     return {
       raw_uri: s,
+      rawPreview: s,
       scheme: 'subscription',
       name: host.slice(0, 80),
       host: host.slice(0, 128),
       port: 443,
       security: 'tls',
+      isSubscription: true,
     };
   }
   const u = new URL('http://' + s.slice(m[0].length));
@@ -93,11 +95,13 @@ export function parseUriPreview(raw) {
   }
   return {
     raw_uri: s,
+    rawPreview: s,
     scheme,
     name: name.slice(0, 80),
     host: (u.hostname || '?').slice(0, 128),
     port: Number(u.port) || 443,
     security: u.searchParams.get('security') || 'pq-hybrid',
+    isSubscription: false,
   };
 }
 
@@ -117,7 +121,8 @@ function createPreviewStore() {
     autoReconnect: true,
     subThemes: true,
     language: 'ru',
-    autoUpdate: true,
+    showRuBypassToggle: true,
+    autoUpdate: false,
     expert: false,
     socksPort: 10808,
     httpPort: 10809,
@@ -230,7 +235,7 @@ function createPreviewStore() {
       { id: 'obsidian-pq', name: 'Obsidian PQ', builtin: true, stylesheet_url: 'themes/obsidian-pq/theme.css' },
     ],
     pq_update: {
-      current_version: '0.2.1',
+      current_version: '0.3.0',
       latest_version: null,
       update_available: false,
       verified: false,
@@ -249,6 +254,7 @@ function createPreviewStore() {
 }
 
 let preview = null;
+const mockPendingImports = new Map();
 const P = () => (preview ??= createPreviewStore());
 
 function syncPreviewKillSwitch(store) {
@@ -461,7 +467,7 @@ const MOCK = {
   check_pq_update: () => {
     const { dash } = P();
     dash.pq_update = {
-      current_version: '0.2.1',
+      current_version: '0.3.0',
       latest_version: '0.2.0',
       update_available: true,
       verified: true,
@@ -488,8 +494,29 @@ const MOCK = {
     P().dash.pending_import = null;
     return p;
   },
-  confirm_import_uri: ({ uri }) => {
-    const parsed = parseUriPreview(uri);
+  preview_import_uri: ({ raw }) => {
+    const parsed = parseUriPreview(raw);
+    const pendingId = 'mock-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    mockPendingImports.set(pendingId, String(raw || '').trim());
+    return {
+      pendingId,
+      rawPreview: parsed.rawPreview,
+      scheme: parsed.scheme,
+      host: parsed.host,
+      port: parsed.port,
+      security: parsed.security,
+      name: parsed.name,
+      isSubscription: Boolean(parsed.isSubscription),
+    };
+  },
+  confirm_import_uri: ({ pendingId, rawUri, uri }) => {
+    const resolved = (pendingId && mockPendingImports.get(pendingId)) || rawUri || uri || '';
+    if (pendingId) mockPendingImports.delete(pendingId);
+    const parsed = parseUriPreview(resolved);
+    if (parsed.isSubscription) {
+      MOCK.import_subscription({ url: resolved });
+      return { name: parsed.name, isSubscription: true };
+    }
     const item = {
       id: 'p-' + Date.now().toString(36),
       name: parsed.name,

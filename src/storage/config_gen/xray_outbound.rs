@@ -124,6 +124,13 @@ fn append_shadowsocks(out: &mut String, tag: &str, p: &ServerProfile, host: &str
     if method.is_empty() || pass.is_empty() {
         return Err(StorageError::InvalidFormat("shadowsocks method and password required"));
     }
+    if !matches!(
+        method.to_ascii_lowercase().as_str(),
+        "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305"
+            | "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" | "xchacha20-ietf-poly1305"
+    ) {
+        return Err(StorageError::InvalidFormat("unsupported or weak shadowsocks cipher"));
+    }
     out.push('{');
     push_kv_str(out, false, "tag", tag);
     push_kv_str(out, true, "protocol", "shadowsocks");
@@ -132,6 +139,8 @@ fn append_shadowsocks(out: &mut String, tag: &str, p: &ServerProfile, host: &str
     push_kv_u64(out, true, "port", u64::from(p.port));
     push_kv_str(out, true, "method", method);
     push_kv_str(out, true, "password", pass);
-    out.push_str("}]}}");
+    out.push_str("}]}");
+    append_stream_settings(out, p)?;
+    out.push('}');
     Ok(())
 }

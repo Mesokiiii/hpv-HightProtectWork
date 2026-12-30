@@ -89,7 +89,7 @@ fn bridge_connection(client: TcpStream, target_port: u16, shared: &RelayShared) 
         if let Ok(rx_handle) = rx_res {
             pump_half(&client, &upstream, shared, true);
             let _ = rx_handle.join();
-        }
+        } else { shared.inc_rejected_conn(); }
     });
 }
 

@@ -1,94 +1,66 @@
 //! Atomic SFX extraction, protocol registration, shortcuts, and Windows process lifecycle.
 
+mod atomic;
 mod process;
 
-use std::fs::{self, File};
-use std::io::Write;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use std::process::Command;
 
-use crate::sfx_zip::SfxEntry;
-
+pub use atomic::{extract_all_atomic, validate_update_dir};
 pub use process::{relaunch_ui, show_error_dialog, stop_running_processes, wait_for_pid};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub fn extract_all_atomic(target_dir: &Path, entries: &[SfxEntry<'_>]) -> Result<(), String> {
-    fs::create_dir_all(target_dir).map_err(|e| format!("mkdir {}: {e}", target_dir.display()))?;
-    for e in entries {
-        atomic_replace_file(target_dir, e.name, e.data)?;
-    }
-    Ok(())
-}
-
-fn atomic_replace_file(dir: &Path, name: &str, data: &[u8]) -> Result<(), String> {
-    let (dst, tmp, old) =
-        (dir.join(name), dir.join(format!("{name}.upd.tmp")), dir.join(format!("{name}.old")));
-    let mut f = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    f.write_all(data)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("write/sync {}: {e}", tmp.display()))?;
-    drop(f);
-    let mut last_err = String::new();
-    for attempt in 0..15 {
-        let res = if dst.exists() {
-            let _ = fs::remove_file(&old);
-            fs::rename(&dst, &old).and_then(|()| match fs::rename(&tmp, &dst) {
-                Ok(()) => { let _ = fs::remove_file(&old); Ok(()) }
-                Err(e) => { let _ = fs::rename(&old, &dst); Err(e) }
-            })
-        } else {
-            fs::rename(&tmp, &dst)
-        };
-        if res.is_ok() { return Ok(()); }
-        last_err = res.unwrap_err().to_string();
-        if attempt < 14 { thread::sleep(Duration::from_millis(250)); }
-    }
-    let _ = fs::remove_file(&tmp);
-    Err(format!("failed to replace {} after 15 attempts: {last_err}", dst.display()))
-}
-
-pub fn register_protocol_and_shortcuts(target_dir: &Path, is_silent: bool) {
+pub fn register_protocol_and_shortcuts(target_dir: &Path, is_silent: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let ui_exe = target_dir.join("hpw-ui.exe");
-        register_protocol(&ui_exe);
-        create_shortcuts(&ui_exe, target_dir, is_silent);
+        let clean_dir = display_win_path(target_dir);
+        let ui_exe = clean_dir.join("hpw-ui.exe");
+        register_protocol(&ui_exe)?;
+        create_shortcuts(&ui_exe, &clean_dir, is_silent);
     }
     #[cfg(not(windows))]
     let _ = (target_dir, is_silent);
+    Ok(())
 }
 
 #[cfg(windows)]
-fn register_protocol(ui_exe: &Path) {
+pub(super) fn display_win_path(p: &Path) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix("\\\\?\\") {
+        Some(rest) if !rest.starts_with("UNC\\") => std::path::PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+#[cfg(windows)]
+fn register_protocol(ui_exe: &Path) -> Result<(), String> {
     let reg = sys32("reg.exe");
     let cmd_val = format!("\"{}\" \"%1\"", ui_exe.display());
+    let mut last_err = String::new();
     for root in ["HKLM\\SOFTWARE\\Classes\\newhpw", "HKCU\\SOFTWARE\\Classes\\newhpw"] {
-        if Command::new(&reg)
-            .args(["add", root, "/ve", "/t", "REG_SZ", "/d", "URL:HPW Protocol", "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .is_ok_and(|s| s.success())
-        {
-            let _ = Command::new(&reg)
-                .args(["add", root, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            let key = format!("{root}\\shell\\open\\command");
-            let _ = Command::new(&reg)
-                .args(["add", &key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            break;
+        let key = format!("{root}\\shell\\open\\command");
+        let steps = [
+            vec!["add", root, "/ve", "/t", "REG_SZ", "/d", "URL:HPW Protocol", "/f"],
+            vec!["add", root, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"],
+            vec!["add", &key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"],
+        ];
+        let mut ok = true;
+        for args in &steps {
+            match Command::new(&reg).args(args).creation_flags(CREATE_NO_WINDOW).status() {
+                Ok(s) if s.success() => {}
+                Ok(s) => { last_err = format!("reg add {root} exited {s}"); ok = false; break; }
+                Err(e) => { last_err = format!("reg add {root} failed: {e}"); ok = false; break; }
+            }
         }
+        if ok { return Ok(()); }
     }
+    Err(format!("failed to register newhpw:// protocol handler: {last_err}"))
 }
 
 #[cfg(windows)]

@@ -108,8 +108,8 @@ pub fn verify(pk: &Ed25519Public, msg: &[u8], sig: &Ed25519Sig) -> bool {
         return false;
     }
     let a_pt = match ExtPoint::decode(&pk.0) {
-        Some(p) => p,
-        None => return false,
+        Some(p) if !p.is_small_order() => p,
+        _ => return false,
     };
 
     let k_hash = sha512(&[&r_bytes, &pk.0, msg]);

@@ -1,14 +1,12 @@
 //! Companion V2 application settings (`kind::SETTINGS_V2 = 11`) preserving 100% V1 WAL compat.
 
-use crate::protocol::sub::ssrf_guard::validate_public_https_url;
 use crate::storage::format::codec::{put_str, put_u16};
 use crate::storage::format::reader::Reader;
+use crate::storage::store::settings_v2_val::{validate_dns_servers, validate_dpi_token};
 use crate::storage::StorageError;
 
 const SETTINGS_V2_VERSION: u8 = 1;
 const MAX_UA_LEN: usize = 256;
-const MAX_DNS_LEN: usize = 2048;
-const MAX_DPI_FIELD_LEN: usize = 32;
 const DEFAULT_DNS_SERVERS: &str = "https://1.1.1.1/dns-query\nhttps://dns.google/dns-query";
 
 /// Extended routing, DNS, DPI, mux, and core logging settings persisted under `kind::SETTINGS_V2`.
@@ -50,13 +48,23 @@ impl Default for AppSettingsV2 {
 impl AppSettingsV2 {
     /// Strictly validates routing presets, DNS servers, MTU, loglevel, DPI params, mux, and UA.
     pub fn validate(&self) -> Result<(), StorageError> {
-        if !matches!(self.routing_preset.as_str(), "all" | "ru-direct" | "blocked") { return Err(StorageError::InvalidFormat("routing_preset must be all|ru-direct|blocked")); }
-        if !matches!(self.dns_mode.as_str(), "ipv4" | "ipv6" | "both") { return Err(StorageError::InvalidFormat("dns_mode must be ipv4|ipv6|both")); }
-        if !(1280..=9000).contains(&self.mtu) { return Err(StorageError::InvalidFormat("mtu must be in 1280..=9000")); }
-        if !matches!(self.log_level.as_str(), "none" | "error" | "warning" | "info" | "debug") { return Err(StorageError::InvalidFormat("log_level must be none|error|warning|info|debug")); }
-        if !(1..=128).contains(&self.mux_concurrency) { return Err(StorageError::InvalidFormat("mux_concurrency must be in 1..=128")); }
-        if self.custom_sub_ua.len() > MAX_UA_LEN || self.custom_sub_ua.bytes().any(|b| b < 0x20 || b == 0x7F) {
-            return Err(StorageError::InvalidFormat("custom_sub_ua invalid length or control char"));
+        if !matches!(self.routing_preset.as_str(), "all" | "ru-direct" | "blocked") {
+            return Err(StorageError::InvalidFormat("routing_preset must be all|ru-direct|blocked"));
+        }
+        if !matches!(self.dns_mode.as_str(), "ipv4" | "ipv6" | "both") {
+            return Err(StorageError::InvalidFormat("dns_mode must be ipv4|ipv6|both"));
+        }
+        if !(1280..=9000).contains(&self.mtu) {
+            return Err(StorageError::InvalidFormat("mtu must be in 1280..=9000"));
+        }
+        if !matches!(self.log_level.as_str(), "none" | "error" | "warning" | "info" | "debug") {
+            return Err(StorageError::InvalidFormat("log_level must be none|error|warning|info|debug"));
+        }
+        if !(1..=128).contains(&self.mux_concurrency) {
+            return Err(StorageError::InvalidFormat("mux_concurrency must be in 1..=128"));
+        }
+        if self.custom_sub_ua.len() > MAX_UA_LEN || self.custom_sub_ua.bytes().any(|b| b < 0x20 || b >= 0x7F) {
+            return Err(StorageError::InvalidFormat("custom_sub_ua invalid length or non-ASCII/control char"));
         }
         validate_dns_servers(&self.dns_servers)?;
         validate_dpi_token(&self.dpi_frag_packets, false)?;
@@ -113,34 +121,4 @@ impl AppSettingsV2 {
         s.validate()?;
         Ok(s)
     }
-}
-
-fn validate_dns_servers(raw: &str) -> Result<(), StorageError> {
-    if raw.len() > MAX_DNS_LEN { return Err(StorageError::InvalidFormat("dns_servers exceeds 2048 B")); }
-    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let b = line.as_bytes();
-        if b.len() > 256 || b.iter().any(|&c| c <= 0x20 || c >= 0x7F || matches!(c, b'"' | b'\'' | b'\\')) {
-            return Err(StorageError::InvalidFormat("invalid dns server entry"));
-        }
-        if b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://") {
-            return Err(StorageError::InvalidFormat("plaintext http:// DoH forbidden"));
-        }
-        if b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://") {
-            validate_public_https_url(line).map_err(|_| StorageError::InvalidFormat("unsafe DoH URL"))?;
-        } else if b.len() >= 14 && b[..14].eq_ignore_ascii_case(b"https+local://") {
-            validate_public_https_url(&format!("https://{}", &line[14..]))
-                .map_err(|_| StorageError::InvalidFormat("unsafe https+local DoH URL"))?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_dpi_token(s: &str, range_only: bool) -> Result<(), StorageError> {
-    let ok = s.len() <= MAX_DPI_FIELD_LEN && if range_only {
-        s.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-    } else {
-        s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b',' | b'_'))
-    };
-    if !ok { return Err(StorageError::InvalidFormat("invalid dpi field syntax")); }
-    Ok(())
 }

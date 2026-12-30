@@ -86,10 +86,12 @@ impl<'a> BitWriter<'a> {
     #[inline]
     pub fn write_bits(&mut self, value: u32, bits: u32) -> bool {
         if bits > 32 { return false; }
+        let rem_bytes = self.buf.len().saturating_sub(self.byte_pos);
+        let needed_bits = (self.acc_bits as usize).saturating_add(bits as usize);
+        if needed_bits > rem_bytes.saturating_mul(8) { return false; }
         self.acc |= ((value & low_mask(bits)) as u64) << self.acc_bits;
         self.acc_bits += bits;
         while self.acc_bits >= 8 {
-            if self.byte_pos >= self.buf.len() { return false; }
             self.buf[self.byte_pos] = self.acc as u8;
             self.byte_pos += 1;
             self.acc >>= 8;

@@ -13,6 +13,9 @@ pub const MAX_FRAME_LEN: usize = 1024 * 1024;
 /// Header size in bytes (`u32` big-endian length prefix).
 pub const FRAME_HEADER_LEN: usize = 4;
 
+/// Receive buffer growth step (64 KiB) to avoid allocating 1 MiB upfront before bytes arrive.
+const READ_CHUNK_LEN: usize = 64 * 1024;
+
 /// Encodes `payload` into a length-prefixed frame `[u32 BE len][payload]`.
 ///
 /// Rejects empty payloads and payloads exceeding [`MAX_FRAME_LEN`].
@@ -57,8 +60,13 @@ pub fn read_frame(reader: &mut impl Read) -> Result<Vec<u8>, IpcError> {
     let len = u32::from_be_bytes(hdr) as usize;
     validate_frame_len(len)?;
 
-    let mut payload = vec![0u8; len];
-    read_exact_or_eof(reader, &mut payload)?;
+    let mut payload = Vec::with_capacity(len.min(READ_CHUNK_LEN));
+    while payload.len() < len {
+        let start = payload.len();
+        let step = (len - start).min(READ_CHUNK_LEN);
+        payload.resize(start + step, 0);
+        read_exact_or_eof(reader, &mut payload[start..])?;
+    }
     Ok(payload)
 }
 

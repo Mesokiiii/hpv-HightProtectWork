@@ -12,16 +12,17 @@ const MAX_TUN_NAME_LEN: usize = 32;
 pub const NATIVE_TUN_GW_V4: &str = "172.20.0.1/30";
 pub const NATIVE_TUN_GW_V6: &str = "fd20::1/126";
 
-/// Priority-0 non-routable loopback/multicast/broadcast/TUN-broadcast CIDRs -> `block`.
+/// Priority-0 non-routable loopback/IMDS/multicast/broadcast/TUN-broadcast CIDRs -> `block`.
 /// Never route these to `direct` (freedom) or they create infinite TUN feedback loops.
 const TUN_BLOCK_CIDRS: &str = concat!(
-    "\"127.0.0.0/8\",\"224.0.0.0/4\",\"255.255.255.255/32\",",
-    "\"172.20.0.3/32\",\"::1/128\",\"ff00::/8\""
+    "\"0.0.0.0/8\",\"127.0.0.0/8\",\"169.254.169.254/32\",\"224.0.0.0/4\",",
+    "\"255.255.255.255/32\",\"172.20.0.3/32\",\"::/128\",\"::1/128\",",
+    "\"::ffff:127.0.0.0/104\",\"::ffff:169.254.169.254/128\",\"ff00::/8\""
 );
 
-/// Priority-1 private LAN unicast CIDRs -> `direct` (bound to physical NIC by Xray).
+/// Priority-1 private LAN / CGNAT unicast CIDRs -> `direct` (bound to physical NIC by Xray).
 const TUN_LAN_DIRECT_CIDRS: &str = concat!(
-    "\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\",",
+    "\"10.0.0.0/8\",\"100.64.0.0/10\",\"172.16.0.0/12\",\"192.168.0.0/16\",",
     "\"169.254.0.0/16\",\"fc00::/7\",\"fe80::/10\""
 );
 
@@ -80,9 +81,11 @@ pub fn generate_native_tun_gateway_config(
     out.push_str(TUN_BLOCK_CIDRS);
     out.push_str("],\"outboundTag\":\"block\"},{\"type\":\"field\",\"ip\":[");
     out.push_str(TUN_LAN_DIRECT_CIDRS);
-    out.push_str(
-        "],\"outboundTag\":\"direct\"},{\"type\":\"field\",\"network\":\"tcp,udp\",\"outboundTag\":\"relay-socks\"}]}}",
-    );
+    out.push_str("],\"outboundTag\":\"direct\"}");
+    if !ipv6 {
+        out.push_str(",{\"type\":\"field\",\"ip\":[\"::/0\"],\"outboundTag\":\"block\"}");
+    }
+    out.push_str(",{\"type\":\"field\",\"network\":\"tcp,udp\",\"outboundTag\":\"relay-socks\"}]}}");
     Ok(out)
 }
 
@@ -122,7 +125,9 @@ mod tests {
             "\"autoSystemRoutingTable\":[\"0.0.0.0/0\"]", "\"autoOutboundsInterface\":\"auto\"",
             "\"autoSystemWfpBlockLeak\":[\"dns\",\"misconfigtun\"]",
             "\"sniffing\":{\"enabled\":false}", "\"address\":\"127.0.0.1\",\"port\":10808",
-            "\"172.20.0.3/32\"", "\"ff00::/8\"", "\"outboundTag\":\"block\"",
+            "\"172.20.0.3/32\"", "\"169.254.169.254/32\"", "\"0.0.0.0/8\"",
+            "\"::ffff:127.0.0.0/104\"", "\"::/128\"", "\"ff00::/8\"", "\"outboundTag\":\"block\"",
+            "\"ip\":[\"::/0\"],\"outboundTag\":\"block\"", "\"100.64.0.0/10\"",
             "\"network\":\"tcp,udp\",\"outboundTag\":\"relay-socks\"",
         ] {
             assert!(v4.contains(needle), "missing {needle} in {v4}");

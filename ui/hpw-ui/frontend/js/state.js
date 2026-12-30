@@ -1,4 +1,4 @@
-import { formatExpireRu, inferGeo, plural, safeHostFromUrl } from './dom.js';
+import { formatExpireRu, inferGeo, pluralCount, safeHostFromUrl, t } from './dom.js';
 
 const GB = 1024 ** 3;
 const HWID_STORAGE_KEY = 'hpw.hwidAllowed';
@@ -12,7 +12,8 @@ export const DEFAULT_SETTINGS = {
   autoReconnect: true,
   subThemes: true,
   language: 'ru',
-  autoUpdate: true,
+  showRuBypassToggle: true,
+  autoUpdate: false,
   expert: false,
   socksPort: 10808,
   httpPort: 10809,
@@ -42,28 +43,26 @@ export const DEFAULT_SETTINGS = {
   accent: 'goldapple',
 };
 
-export const MODE_LABEL = {
-  proxy: 'Системный прокси',
-  tun: 'TUN',
-};
-
-export const PRESET_LABEL = {
-  all: 'Всё через VPN',
-  'ru-direct': 'RU напрямую',
-  blocked: 'Только заблокированное',
-};
-
+export const MODE_LABEL = { proxy: 'Системный прокси', tun: 'TUN' };
+export const PRESET_LABEL = { all: 'Всё через VPN', 'ru-direct': 'RU напрямую', blocked: 'Только заблокированное' };
 export const BAL_LABEL = {
   leastPing: 'Наименьший пинг',
   leastLoad: 'Наименьшая нагрузка',
   roundRobin: 'По кругу',
   random: 'Случайно',
 };
+export const SORT_LABEL = { default: 'Как в подписке', ping: 'По пингу' };
 
-export const SORT_LABEL = {
-  default: 'Как в подписке',
-  ping: 'По пингу',
+export const modeLabel = (m) => (m === 'tun' ? t('mode.tun') : t('mode.proxy'));
+export const presetLabel = (p) =>
+  p === 'all' ? t('preset.all') : p === 'blocked' ? t('preset.blocked') : t('preset.ruDirect');
+export const balLabel = (b) => {
+  if (b === 'leastLoad') return t('bal.leastLoad');
+  if (b === 'roundRobin') return t('bal.roundRobin');
+  if (b === 'random') return t('bal.random');
+  return t('bal.leastPing');
 };
+export const sortLabel = (s) => (s === 'ping' ? t('sort.ping') : t('sort.default'));
 
 function loadHwidMap() {
   try {
@@ -81,6 +80,23 @@ function saveHwidMap(map) {
   } catch {}
 }
 
+export function normalizeImportPreview(p) {
+  if (!p || typeof p !== 'object') return null;
+  const rawPreview = String(p.rawPreview ?? p.raw_preview ?? p.raw_uri ?? '').trim();
+  if (!rawPreview) return null;
+  return {
+    pendingId: p.pendingId ?? p.pending_id ?? null,
+    rawPreview,
+    raw_uri: rawPreview,
+    scheme: String(p.scheme || '').trim(),
+    host: String(p.host || '').trim(),
+    port: Number(p.port) || 443,
+    security: String(p.security || '').trim(),
+    name: String(p.name || '').trim(),
+    isSubscription: Boolean(p.isSubscription ?? p.is_subscription),
+  };
+}
+
 export const state = {
   status: 'disconnected', // 'disconnected' | 'connecting' | 'connected' | 'error'
   error: '',
@@ -95,6 +111,8 @@ export const state = {
   pendingRemoveSubId: null,
   pendingHwidSubId: null,
   pendingImport: null,
+  pendingImportQueue: [],
+  switchingServer: false,
   daemonOnline: false,
   connected: false,
   tunMode: false,
@@ -106,11 +124,14 @@ export const state = {
   killSwitchState: 'off', // 'off' | 'standby' | 'armed' | 'lockdown'
   cipherSuite: 'ML-KEM-1024+X25519+Dual-AEAD',
   stats: { bytes_tx: 0, bytes_rx: 0, active_connections: 0, uptime_secs: 0 },
+  speedTx: 0,
+  speedRx: 0,
+  _prevStats: null,
   activeTheme: 'default',
   activeThemeUrl: '',
   themes: [],
   pqUpdate: {
-    current_version: '0.2.1',
+    current_version: '0.3.0',
     latest_version: null,
     update_available: false,
     verified: false,
@@ -137,41 +158,19 @@ export const state = {
 };
 
 const PROTO_MAP = {
-  vless: 'VLESS',
-  vmess: 'VMess',
-  trojan: 'Trojan',
-  ss: 'SS',
-  shadowsocks: 'SS',
-  hy2: 'Hysteria2',
-  hysteria2: 'Hysteria2',
-  hysteria: 'Hysteria',
-  wg: 'WG',
-  wireguard: 'WG',
-  tuic: 'TUIC',
-  hpw: 'HPW-PQ',
-  'xray-json': 'Xray',
-  xrayjson: 'Xray',
+  vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'SS', shadowsocks: 'SS',
+  hy2: 'Hysteria2', hysteria2: 'Hysteria2', hysteria: 'Hysteria',
+  wg: 'WG', wireguard: 'WG', tuic: 'TUIC', hpw: 'HPW-PQ',
+  'xray-json': 'Xray', xrayjson: 'Xray',
 };
 
 const NET_MAP = {
-  tcp: 'TCP',
-  raw: 'TCP',
-  xhttp: 'XHTTP',
-  splithttp: 'XHTTP',
-  ws: 'WebSocket',
-  grpc: 'gRPC',
-  httpupgrade: 'HTTPUpgrade',
-  hysteria: 'QUIC',
-  quic: 'QUIC',
-  kcp: 'mKCP',
-  udp: 'UDP',
+  tcp: 'TCP', raw: 'TCP', xhttp: 'XHTTP', splithttp: 'XHTTP', ws: 'WebSocket',
+  grpc: 'gRPC', httpupgrade: 'HTTPUpgrade', hysteria: 'QUIC', quic: 'QUIC',
+  kcp: 'mKCP', udp: 'UDP',
 };
 
-const SEC_MAP = {
-  reality: 'Reality',
-  tls: 'TLS',
-  xtls: 'XTLS',
-};
+const SEC_MAP = { reality: 'Reality', tls: 'TLS', xtls: 'XTLS' };
 
 function formatProto(scheme, network = '', security = '') {
   const net = String(network || '').trim().toLowerCase();
@@ -179,8 +178,7 @@ function formatProto(scheme, network = '', security = '') {
   const key = String(scheme || '').trim().toLowerCase();
   if (key === 'xray-json' || key === 'xrayjson') {
     const sec = String(security || '').trim().toLowerCase();
-    if (sec === 'reality') return 'VLESS';
-    return 'Xray';
+    return sec === 'reality' ? 'VLESS' : 'Xray';
   }
   return PROTO_MAP[key] || (key ? key.toUpperCase() : 'VPN');
 }
@@ -193,10 +191,8 @@ function formatTechSubtitle(proto, network = '', security = '') {
     if (!parts.some((p) => p.toLowerCase() === low)) parts.push(val);
   };
   push(proto);
-  const netKey = String(network || '').trim().toLowerCase();
-  const secKey = String(security || '').trim().toLowerCase();
-  push(NET_MAP[netKey] || '');
-  push(SEC_MAP[secKey] || '');
+  push(NET_MAP[String(network || '').trim().toLowerCase()] || '');
+  push(SEC_MAP[String(security || '').trim().toLowerCase()] || '');
   return parts.join(' · ');
 }
 
@@ -235,8 +231,8 @@ function mapProfile(p) {
     auto,
     stub,
     iso: auto || stub ? '' : geo.iso,
-    country: auto ? 'Авто' : stub ? (name || 'Обновите приложение') : geo.country,
-    city: auto ? '' : stub ? 'Приложение не поддерживается' : geo.city,
+    country: auto ? t('common.auto') : stub ? (name || t('connect.stubOutdated')) : geo.country,
+    city: auto ? '' : stub ? t('connect.stubUnsupported') : geo.city,
     balancersCount,
     balancerTypes,
     outboundsCount,
@@ -269,7 +265,7 @@ function buildSubscription(dto, servers) {
     id: tag,
     tag,
     standalone: false,
-    name: String(dto.profileTitle || dto.providerId || tag || 'Подписка'),
+    name: String(dto.profileTitle || dto.providerId || tag || t('common.subscription')),
     icon: '',
     host,
     upload,
@@ -319,6 +315,54 @@ function buildSubscription(dto, servers) {
   };
 }
 
+export function relocalizeState() {
+  for (const sub of state.subscriptions) {
+    if (sub.standalone) {
+      sub.name = t('connect.standaloneName');
+      sub.host = t('connect.standaloneHost');
+      sub.expires = t('units.forever');
+    } else {
+      sub.expires = formatExpireRu(sub.expire);
+    }
+    for (const srv of sub.servers) {
+      if (srv.auto) {
+        srv.country = t('common.auto');
+      } else if (srv.stub) {
+        srv.city = t('connect.stubUnsupported');
+      } else {
+        const geo = inferGeo(srv.name, srv.host);
+        srv.country = geo.country;
+        srv.city = geo.city;
+      }
+    }
+  }
+}
+
+export function resetTrafficSpeed() {
+  state.speedTx = 0;
+  state.speedRx = 0;
+  state._prevStats = null;
+}
+
+export function enqueuePendingImport(rawPayload) {
+  const norm = normalizeImportPreview(rawPayload);
+  if (!norm) return false;
+  const dup = (x) =>
+    x && ((norm.pendingId && x.pendingId === norm.pendingId) || x.rawPreview === norm.rawPreview);
+  if (dup(state.pendingImport) || state.pendingImportQueue.some(dup)) return false;
+  if (!state.pendingImport) {
+    state.pendingImport = norm;
+  } else {
+    state.pendingImportQueue.push(norm);
+  }
+  return true;
+}
+
+export function advancePendingImport() {
+  state.pendingImport = state.pendingImportQueue.shift() || null;
+  return state.pendingImport;
+}
+
 export function syncFromBackend(dash, subs, settings, rules) {
   if (Array.isArray(rules)) {
     state.rules = rules.map(normalizeRule).filter((r) => r.matchExpr);
@@ -340,14 +384,29 @@ export function syncFromBackend(dash, subs, settings, rules) {
   if (dash && typeof dash === 'object') {
     state.daemonOnline = Boolean(dash.daemon_online);
     if (dash.cipher_suite) state.cipherSuite = dash.cipher_suite;
-    if (dash.stats) state.stats = { ...state.stats, ...dash.stats };
+    if (dash.stats) {
+      const nextTx = Math.max(0, Number(dash.stats.bytes_tx) || 0);
+      const nextRx = Math.max(0, Number(dash.stats.bytes_rx) || 0);
+      const now = Date.now();
+      const prev = state._prevStats;
+      if (prev && dash.connected && nextTx >= prev.tx && nextRx >= prev.rx) {
+        const dt = Math.max(0.5, (now - prev.ts) / 1000);
+        state.speedTx = Math.round((nextTx - prev.tx) / dt);
+        state.speedRx = Math.round((nextRx - prev.rx) / dt);
+      } else {
+        state.speedTx = 0;
+        state.speedRx = 0;
+      }
+      state._prevStats = { tx: nextTx, rx: nextRx, ts: now };
+      state.stats = { ...state.stats, ...dash.stats, bytes_tx: nextTx, bytes_rx: nextRx };
+    }
     if (typeof dash.active_theme === 'string') state.activeTheme = dash.active_theme;
     if (typeof dash.active_theme_url === 'string') state.activeThemeUrl = dash.active_theme_url;
     if (Array.isArray(dash.themes)) state.themes = dash.themes;
     if (dash.pq_update) state.pqUpdate = { ...state.pqUpdate, ...dash.pq_update };
     if (typeof dash.last_message === 'string') state.lastMessage = dash.last_message;
-    if (dash.pending_import && !state.pendingImport) {
-      state.pendingImport = dash.pending_import;
+    if (dash.pending_import) {
+      enqueuePendingImport(dash.pending_import);
     }
 
     const ksArmed = Boolean(dash.kill_switch);
@@ -356,13 +415,7 @@ export function syncFromBackend(dash, subs, settings, rules) {
     const ksState =
       typeof dash.kill_switch_state === 'string' && dash.kill_switch_state
         ? dash.kill_switch_state
-        : ksLockdown
-          ? 'lockdown'
-          : ksArmed
-            ? 'armed'
-            : ksDesired
-              ? 'standby'
-              : 'off';
+        : ksLockdown ? 'lockdown' : ksArmed ? 'armed' : ksDesired ? 'standby' : 'off';
 
     state.killSwitchArmed = ksArmed;
     state.killSwitchDesired = ksDesired;
@@ -384,6 +437,7 @@ export function syncFromBackend(dash, subs, settings, rules) {
       state.tunMode = false;
       state.activeMode = null;
       state.systemProxy = null;
+      resetTrafficSpeed();
       if (state.status === 'connected') {
         state.status = 'disconnected';
         state.connectedSeconds = 0;
@@ -416,9 +470,9 @@ export function syncFromBackend(dash, subs, settings, rules) {
       id: '__standalone__',
       tag: '',
       standalone: true,
-      name: 'Отдельные серверы',
+      name: t('connect.standaloneName'),
       icon: '',
-      host: 'Локальные профили',
+      host: t('connect.standaloneHost'),
       upload: 0,
       download: 0,
       usedBytes: 0,
@@ -426,7 +480,7 @@ export function syncFromBackend(dash, subs, settings, rules) {
       usedGb: 0,
       totalGb: 0,
       expire: 0,
-      expires: 'Бессрочно',
+      expires: t('units.forever'),
       expired: false,
       announce: '',
       announceUrl: '',
@@ -456,7 +510,6 @@ export function syncFromBackend(dash, subs, settings, rules) {
 
   state.subscriptions = built;
 
-  // Align active subscription & selected server with live daemon profile on first hydration
   if ((!state._hydrated || !state.activeSubId) && dash?.active_profile) {
     const owner = built.find((s) => s.servers.some((p) => p.id === dash.active_profile));
     if (owner) {
@@ -510,6 +563,21 @@ export function markHwidAllowed(tag, allowed = true) {
   if (sub) sub.hwidAllowed = Boolean(allowed);
 }
 
+export function clearHwidAllowed(tag) {
+  if (!tag) return;
+  if (Object.prototype.hasOwnProperty.call(state.hwidAllowedMap, tag)) {
+    delete state.hwidAllowedMap[tag];
+    saveHwidMap(state.hwidAllowedMap);
+  }
+}
+
+export function clearAllHwidAllowed() {
+  state.hwidAllowedMap = {};
+  try {
+    localStorage.removeItem(HWID_STORAGE_KEY);
+  } catch {}
+}
+
 export function isExpired(sub) {
   if (!sub) return false;
   const timeExpired = sub.expire > 0 && sub.expire * 1000 <= Date.now();
@@ -519,9 +587,9 @@ export function isExpired(sub) {
 
 export function expiredReason(sub) {
   if (sub && sub.totalBytes > 0 && sub.usedBytes >= sub.totalBytes) {
-    return 'Трафик закончился';
+    return t('subs.expiredTraffic');
   }
-  return 'Подписка истекла';
+  return t('subs.expiredDate');
 }
 
 export function realServers(sub) {
@@ -540,15 +608,15 @@ export function getSelectedServer() {
 
 export function serverTitle(srv) {
   if (!srv) return '';
-  return srv.auto ? 'Авто' : srv.country || srv.name;
+  return srv.auto ? t('common.auto') : srv.country || srv.name;
 }
 
 export function serverSub(srv, sub) {
   if (!srv) return '';
   if (srv.auto) {
     const count = srv.outboundsCount || realServers(sub).length;
-    const strategy = srv.balancerTypes || BAL_LABEL[state.settings.balancer] || 'Наименьший пинг';
-    return `${strategy} · ${count} ${plural(count, 'сервер', 'сервера', 'серверов')}`;
+    const strategy = srv.balancerTypes || balLabel(state.settings.balancer);
+    return `${strategy} · ${pluralCount('plural.server', count)}`;
   }
   return srv.city || srv.techSub || srv.proto || '';
 }
@@ -568,24 +636,24 @@ export function getKillSwitchMeta() {
       (state.killSwitchArmed ? 'armed' : state.settings.killSwitch ? 'standby' : 'off');
   switch (ks) {
     case 'lockdown':
-      return { state: 'lockdown', label: 'БЛОКИРОВКА (Lockdown)', shortLabel: 'БЛОКИРОВКА', tone: 'danger' };
+      return { state: 'lockdown', label: t('ks.lockdown'), shortLabel: t('ks.lockdownShort'), tone: 'danger' };
     case 'armed':
-      return { state: 'armed', label: 'Активен (WFP)', shortLabel: 'Активен (WFP)', tone: 'ok' };
+      return { state: 'armed', label: t('ks.armed'), shortLabel: t('ks.armed'), tone: 'ok' };
     case 'standby':
-      return { state: 'standby', label: 'Ожидание (нужен TUN)', shortLabel: 'Ожидание TUN', tone: 'warn' };
+      return { state: 'standby', label: t('ks.standby'), shortLabel: t('ks.standbyShort'), tone: 'warn' };
     default:
-      return { state: 'off', label: 'Выключен', shortLabel: 'Выключен', tone: 'off' };
+      return { state: 'off', label: t('ks.off'), shortLabel: t('ks.off'), tone: 'off' };
   }
 }
 
 export function connectError(srv, sub) {
-  if (!srv) return 'Нет серверов';
+  if (!srv) return t('err.connectNoServers');
   if (srv.stub) {
     return sub && sub.hwid && !sub.hwidAllowed
-      ? 'Сначала нужно подтвердить это устройство для подписки'
-      : 'Это информационная строка — выберите сервер из списка';
+      ? t('err.connectStubHwid')
+      : t('err.connectStubInfo');
   }
-  if (isExpired(sub)) return `${expiredReason(sub)}. Продлите подписку`;
-  if (sub && sub.hwid && !sub.hwidAllowed) return 'Нужно подтвердить это устройство для подписки';
+  if (isExpired(sub)) return t('err.connectExpired', { reason: expiredReason(sub) });
+  if (sub && sub.hwid && !sub.hwidAllowed) return t('err.connectHwid');
   return '';
 }

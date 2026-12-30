@@ -93,12 +93,24 @@ impl TargetAddr {
 /// Validates a domain byte slice without heap allocation.
 #[inline]
 pub fn validate_domain(bytes: &[u8]) -> Result<&str, ProxyError> {
-    if bytes.is_empty() || bytes.len() > MAX_DOMAIN_LEN || bytes[0] == b'.' || bytes[0] == b'-' {
+    if bytes.is_empty()
+        || bytes.len() > MAX_DOMAIN_LEN
+        || bytes[0] == b'.'
+        || bytes[0] == b'-'
+        || bytes[bytes.len() - 1] == b'-'
+        || bytes.windows(2).any(|w| w == b"..")
+    {
         return Err(ProxyError::InvalidDomain);
     }
-    if !bytes
-        .iter()
-        .all(|&b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    let trimmed = bytes.strip_suffix(b".").unwrap_or(bytes);
+    if trimmed.is_empty()
+        || trimmed.split(|&b| b == b'.').any(|lbl| {
+            lbl.is_empty()
+                || lbl.len() > 63
+                || lbl[0] == b'-'
+                || lbl[lbl.len() - 1] == b'-'
+                || !lbl.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+        })
     {
         return Err(ProxyError::InvalidDomain);
     }

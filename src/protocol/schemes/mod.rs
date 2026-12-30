@@ -16,7 +16,7 @@ use crate::protocol::uri::{ProxyKind, ServerProfile};
 /// Parses any supported VPN/proxy URI (`vless://`, `vmess://`, `trojan://`,
 /// `ss://`, `wireguard://`/`wg://`, `hysteria2://`/`hy2://`, `pqnative://`/`hpw://`).
 pub fn parse_proxy_uri(uri: &str) -> Result<ServerProfile, ProtocolError> {
-    let trimmed = uri.trim();
+    let trimmed = uri.trim().trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
         return Err(ProtocolError::EmptyInput);
     }

@@ -5,6 +5,7 @@
 
 use core::arch::x86_64::{_mm256_castsi256_si128, _mm_set_epi32, _mm_setzero_si128, _mm_shuffle_epi8};
 
+use super::gcm_scalar::check_gcm_lens;
 use super::ghash_clmul_8x::absorb_padded_8x;
 use super::ghash_clmul_ops::{bswap_mask, poly_lo};
 use super::stitched_ops::{
@@ -29,6 +30,7 @@ pub unsafe fn aes256_gcm_seal_vaes(
     rk: &[[u8; 16]; 15], h_pow: &[[u8; 16]; 8], h_mid: &[[u8; 16]; 8],
     nonce: &[u8; 12], counter_start: u32, aad: &[u8], buf: &mut [u8],
 ) -> [u8; 16] {
+    check_gcm_lens(aad.len(), buf.len());
     let (bswap128, poly, cbs128) = (bswap_mask(), poly_lo(), ctr_bswap_mask());
     let (bswap256, cbs256) = (bswap_mask_256(), ctr_bswap_mask_256());
     let j0 = _mm_shuffle_epi8(ctr_le_xmm(nonce, counter_start.wrapping_sub(1)), cbs128);
@@ -71,6 +73,7 @@ pub unsafe fn aes256_gcm_open_vaes(
     rk: &[[u8; 16]; 15], h_pow: &[[u8; 16]; 8], h_mid: &[[u8; 16]; 8],
     nonce: &[u8; 12], counter_start: u32, aad: &[u8], buf: &mut [u8], tag: &[u8; 16],
 ) -> Result<(), AeadError> {
+    check_gcm_lens(aad.len(), buf.len());
     let (bswap128, poly, cbs128) = (bswap_mask(), poly_lo(), ctr_bswap_mask());
     let (bswap256, cbs256) = (bswap_mask_256(), ctr_bswap_mask_256());
     let j0 = _mm_shuffle_epi8(ctr_le_xmm(nonce, counter_start.wrapping_sub(1)), cbs128);

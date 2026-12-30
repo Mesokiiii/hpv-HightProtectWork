@@ -1,5 +1,6 @@
 //! Daemon Kill Switch state machine (`Off | Standby | Armed | Lockdown`) and lifecycle glue.
 
+mod lockdown;
 mod ops;
 pub(super) mod state;
 

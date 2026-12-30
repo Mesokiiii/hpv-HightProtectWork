@@ -84,6 +84,8 @@ fn test_parse_rejects_invalid_session_and_missing_values() {
     assert!(parse_args(["--data-dir="]).is_err());
     assert!(parse_args(["--key-dir"]).is_err());
     assert!(parse_args(["--key-dir="]).is_err());
+    assert!(parse_args(["--data-dir", "bad\0dir"]).is_err());
+    assert!(parse_args(["--key-dir", "bad\0key"]).is_err());
     assert!(parse_args(["--unknown-flag"]).is_err());
 }
 

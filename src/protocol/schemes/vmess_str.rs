@@ -18,6 +18,9 @@ pub fn parse_json_string(b: &[u8], mut i: usize) -> Result<(String, usize), Prot
             _ => {
                 let start = i;
                 while i < b.len() && b[i] != b'"' && b[i] != b'\\' {
+                    if b[i] < 0x20 {
+                        return Err(ProtocolError::InvalidJson("unescaped control character"));
+                    }
                     i += 1;
                 }
                 let s = core::str::from_utf8(&b[start..i])
@@ -45,20 +48,24 @@ fn decode_escape(b: &[u8], mut i: usize, out: &mut String) -> Result<usize, Prot
         b'u' => {
             let code = parse_hex4(b, i + 1)?;
             i += 4;
-            if (0xD800..=0xDBFF).contains(&code)
-                && i + 6 < b.len()
-                && b[i + 1] == b'\\'
-                && b[i + 2] == b'u'
-            {
-                let lo = parse_hex4(b, i + 3)?;
-                if (0xDC00..=0xDFFF).contains(&lo) {
-                    let cp = 0x10000 + (((code as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
-                    if let Some(ch) = char::from_u32(cp) {
-                        out.push(ch);
-                        i += 6;
-                    }
+            if (0xD800..=0xDBFF).contains(&code) {
+                if i + 6 >= b.len() || b[i + 1] != b'\\' || b[i + 2] != b'u' {
+                    return Err(ProtocolError::InvalidJson("lone high surrogate"));
                 }
-            } else if let Some(ch) = char::from_u32(code as u32) {
+                let lo = parse_hex4(b, i + 3)?;
+                if !(0xDC00..=0xDFFF).contains(&lo) {
+                    return Err(ProtocolError::InvalidJson("invalid low surrogate"));
+                }
+                let cp = 0x10000 + (((code as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                let ch = char::from_u32(cp)
+                    .ok_or(ProtocolError::InvalidJson("invalid surrogate scalar"))?;
+                out.push(ch);
+                i += 6;
+            } else if (0xDC00..=0xDFFF).contains(&code) {
+                return Err(ProtocolError::InvalidJson("lone low surrogate"));
+            } else {
+                let ch = char::from_u32(code as u32)
+                    .ok_or(ProtocolError::InvalidJson("invalid unicode scalar"))?;
                 out.push(ch);
             }
         }

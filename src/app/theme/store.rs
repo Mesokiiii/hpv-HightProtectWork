@@ -13,6 +13,7 @@ use super::quota::{
 use super::store_fs::{
     canonical_confined_read, list_installed_dirs, remove_confined_theme, resolve_confined_target,
 };
+use super::store_io::enforce_global_quota;
 use super::store_stage::{
     atomic_stage_install, read_active_file, validate_bundle_assets, write_active_file,
 };
@@ -109,6 +110,7 @@ impl ThemeStore {
         }
         let clean_css = sanitize_theme_css(theme_id, raw_css)?;
         let (checked, total) = validate_bundle_assets(clean_css.len(), assets)?;
+        enforce_global_quota(root, theme_id, total)?;
         atomic_stage_install(root, theme_id, &clean_css, &checked)?;
         Ok(total)
     }

@@ -23,7 +23,10 @@ use super::abi::chmod_path;
 #[cfg(target_os = "linux")]
 use super::peer_cred::{query_peer_credentials, UnixPeerInfo};
 #[cfg(target_os = "linux")]
-use super::server_fs::{cleanup_stale_socket, prepare_parent_dir};
+use super::server_fs::{
+    cleanup_stale_socket, prepare_parent_dir, remove_if_same_socket, set_stream_timeouts,
+    socket_file_id, UmaskGuard,
+};
 
 /// Configuration for [`UnixIpcServer`].
 #[derive(Debug, Clone)]
@@ -80,48 +83,50 @@ impl UnixIpcConfig {
 pub struct UnixIpcServer {
     listener: UnixListener,
     config: UnixIpcConfig,
+    bound_id: Option<(u64, u64)>,
 }
 
 #[cfg(target_os = "linux")]
 impl UnixIpcServer {
     /// Prepares the `0700` runtime directory, safely cleans a stale socket without
-    /// hijacking any live daemon, binds the listener, and locks permissions to `socket_mode`.
+    /// hijacking any live daemon, binds under serialized `umask(0o077)`, and locks permissions.
     pub fn bind(config: UnixIpcConfig) -> Result<Self, IpcError> {
         let _ = sanitize_session_id(&config.session_id)?;
         let _ = validate_unix_socket_path(&config.socket_path)?;
+        if (config.socket_mode & 0o7077) != 0 {
+            return Err(IpcError::InvalidPipeName("socket_mode must not grant group/other or special bits".into()));
+        }
         prepare_parent_dir(&config.socket_path)?;
         cleanup_stale_socket(&config.socket_path)?;
 
-        let listener = UnixListener::bind(&config.socket_path)?;
+        let listener = {
+            let _umask = UmaskGuard::private();
+            UnixListener::bind(&config.socket_path)?
+        };
+        let bound_id = socket_file_id(&config.socket_path)?;
         if let Err(err) = chmod_path(&config.socket_path, config.socket_mode & 0o777) {
-            let _ = std::fs::remove_file(&config.socket_path);
+            remove_if_same_socket(&config.socket_path, bound_id);
             return Err(err);
         }
-        Ok(Self { listener, config })
+        Ok(Self { listener, config, bound_id: Some(bound_id) })
     }
 
     /// Returns the filesystem path of the bound Unix Domain Socket.
     #[inline]
-    pub fn socket_path(&self) -> &Path {
-        &self.config.socket_path
-    }
+    pub fn socket_path(&self) -> &Path { &self.config.socket_path }
 
     /// Returns the validated session identifier.
     #[inline]
-    pub fn session_id(&self) -> &str {
-        &self.config.session_id
-    }
+    pub fn session_id(&self) -> &str { &self.config.session_id }
 
     /// Returns the active [`UnixPeerPolicy`].
     #[inline]
-    pub fn policy(&self) -> &UnixPeerPolicy {
-        &self.config.policy
-    }
+    pub fn policy(&self) -> &UnixPeerPolicy { &self.config.policy }
 
-    /// Accepts one local peer, queries `SO_PEERCRED` + `/proc/<pid>/exe`, and enforces
-    /// `UnixPeerPolicy::verify_peer` BEFORE returning the stream.
+    /// Accepts one local peer, applies socket timeouts, and enforces `SO_PEERCRED` + exe policy.
     pub fn accept_verified(&self) -> Result<(UnixStream, UnixPeerInfo), IpcError> {
         let (stream, _addr) = self.listener.accept()?;
+        set_stream_timeouts(&stream)?;
         let peer = query_peer_credentials(stream.as_raw_fd())?;
         if let Err(reject) = self.config.policy.verify_peer(&peer) {
             drop(stream);
@@ -134,6 +139,8 @@ impl UnixIpcServer {
 #[cfg(target_os = "linux")]
 impl Drop for UnixIpcServer {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.config.socket_path);
+        if let Some(id) = self.bound_id.take() {
+            remove_if_same_socket(&self.config.socket_path, id);
+        }
     }
 }

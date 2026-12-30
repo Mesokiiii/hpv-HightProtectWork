@@ -3,22 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-+IZd86yPzN7AFpUnLGSrntNti4fxBEJhItOSAm1Dh9k='; script-src 'sha256-RLHwWsPiraSsZZ+ZkeoOVBOHUR6wMw5ZhV3ZYvX3Ixc='; img-src 'none'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Connect with new_hpw</title>
   <style>
-    :root{--bg:#0b1020;--card:#131a2e;--line:#263252;--fg:#eef2ff;--muted:#9aa7c7;--acc:#4f8cff;--warn:#f59e0b;--ok:#22c55e}
+    :root{--bg:#0b1020;--card:#131a2e;--line:#263252;--fg:#eef2ff;--muted:#9aa7c7;--acc:#4f8cff;--warn:#f59e0b;--ok:#22c55e;--err:#f87171}
     *{box-sizing:border-box}
     body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#182447,var(--bg) 60%);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
-    .card{width:100%;max-width:460px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+    .card{width:100%;max-width:480px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
     h1{margin:0 0 6px;font-size:21px}
     .sub{margin:0 0 18px;color:var(--muted);font-size:14px}
     .badge{display:inline-block;padding:3px 10px;border-radius:999px;background:#1c294a;color:#9cc2ff;font-size:12px;margin-bottom:14px}
     .notice{display:none;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);color:#fde68a;border-radius:10px;padding:12px;margin-bottom:14px;font-size:13px}
+    .host-box{display:none;background:#0e1526;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:13px;word-break:break-all}
+    .host-label{color:var(--muted);font-size:12px;display:block;margin-bottom:2px}
     .btn{display:block;width:100%;text-align:center;padding:12px 16px;border-radius:10px;border:0;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;margin-bottom:10px}
     .btn-primary{background:var(--acc);color:#fff}
     .btn-secondary{background:#1b2542;color:var(--fg);border:1px solid var(--line)}
     .btn-ghost{background:transparent;color:var(--muted);border:1px dashed var(--line);font-size:13px}
     .meta{margin-top:12px;font-size:12px;color:var(--muted);word-break:break-all}
     .ok{color:var(--ok)}
+    .warn{color:var(--warn)}
+    .err{color:var(--err)}
   </style>
 </head>
 <body>
@@ -30,80 +36,220 @@
       <strong>Telegram In-App Browser detected:</strong> Telegram may block custom app links.
       Tap the <strong>⋮ / Safari / Chrome</strong> menu and choose <em>Open in Browser</em>, or copy the link below and paste it inside <code>new_hpw</code>.
     </div>
-    <a class="btn btn-primary" id="openBtn" href="#">Open in new_hpw</a>
-    <a class="btn btn-secondary" id="dlBtn" href="#download" rel="noopener">Download new_hpw</a>
+    <div class="host-box" id="hostBox">
+      <span class="host-label">Target</span>
+      <strong id="hostValue"></strong>
+    </div>
+    <a class="btn btn-primary" id="openBtn" href="#" rel="noopener noreferrer">Open in new_hpw</a>
+    <a class="btn btn-secondary" id="dlBtn" href="#" rel="noopener noreferrer">Download new_hpw</a>
     <button class="btn btn-ghost" id="copyBtn" type="button">Copy import URI</button>
     <div class="meta" id="status"></div>
   </main>
+  <!-- Partner configuration: edit JSON values safely without changing the CSP script hash. -->
+  <script type="application/json" id="hpw-config">
+  {
+    "brand": "YourVPN + new_hpw",
+    "downloads": {
+      "windows": "https://example.com/downloads/YourVPN-new_hpw-win64.zip",
+      "linux": "https://example.com/downloads/new_hpw-linux-x86_64.tar.gz",
+      "macos": "https://example.com/downloads/new_hpw-macos.dmg",
+      "fallback": "https://example.com/downloads/"
+    }
+  }
+  </script>
   <script>
     (function () {
-      // Partner configuration: customize download URLs and display title before deploying.
-      var CFG = {
+      var MAX_URI_BYTES = 24 * 1024;
+      var B64URL_RE = /^[A-Za-z0-9_-]+$/;
+      var CTRL_OR_WS_RE = /[\x00-\x1f\x7f\s]/;
+
+      var DEFAULT_CFG = {
         brand: "YourVPN + new_hpw",
         downloads: {
           windows: "https://example.com/downloads/YourVPN-new_hpw-win64.zip",
-          linux:   "https://example.com/downloads/new_hpw-linux-x86_64.tar.gz",
-          macos:   "https://example.com/downloads/new_hpw-macos.dmg",
-          fallback:"https://example.com/downloads/"
+          linux: "https://example.com/downloads/new_hpw-linux-x86_64.tar.gz",
+          macos: "https://example.com/downloads/new_hpw-macos.dmg",
+          fallback: "https://example.com/downloads/"
         }
       };
 
+      var cfg = DEFAULT_CFG;
+      var cfgEl = document.getElementById("hpw-config");
+      if (cfgEl && cfgEl.textContent) {
+        try {
+          var parsedCfg = JSON.parse(cfgEl.textContent);
+          if (parsedCfg && typeof parsedCfg === "object") {
+            cfg = {
+              brand: typeof parsedCfg.brand === "string" ? parsedCfg.brand : DEFAULT_CFG.brand,
+              downloads: (parsedCfg.downloads && typeof parsedCfg.downloads === "object") ? parsedCfg.downloads : DEFAULT_CFG.downloads
+            };
+          }
+        } catch (e) {
+          cfg = DEFAULT_CFG;
+        }
+      }
+
+      function utf8Len(str) {
+        if (typeof TextEncoder === "function") {
+          return new TextEncoder().encode(str).length;
+        }
+        return unescape(encodeURIComponent(str)).length;
+      }
+
+      function setStatus(text, cls) {
+        var el = document.getElementById("status");
+        while (el.firstChild) el.removeChild(el.firstChild);
+        var span = document.createElement("span");
+        if (cls) span.className = cls;
+        span.textContent = text;
+        el.appendChild(span);
+      }
+
+      function validateHttpsUrl(raw) {
+        if (typeof raw !== "string" || !raw) return null;
+        if (utf8Len(raw) > MAX_URI_BYTES) return null;
+        if (CTRL_OR_WS_RE.test(raw)) return null;
+        if (!/^https:\/\//i.test(raw)) return null;
+        var u;
+        try {
+          u = new URL(raw);
+        } catch (e) {
+          return null;
+        }
+        if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
+        return u;
+      }
+
+      function buildCrypt1Uri(raw) {
+        if (typeof raw !== "string" || !raw) return null;
+        if (utf8Len(raw) > MAX_URI_BYTES) return null;
+        var trimmed = raw.trim();
+        if (CTRL_OR_WS_RE.test(trimmed)) return null;
+        var token = trimmed.replace(/^newhpw:\/\/crypt1\//i, "");
+        if (!token || !B64URL_RE.test(token)) return null;
+        var uri = "newhpw://crypt1/" + token;
+        if (utf8Len(uri) > MAX_URI_BYTES) return null;
+        return { uri: uri, kind: "crypt1", host: null };
+      }
+
+      function buildAddUri(rawUrl) {
+        if (typeof rawUrl !== "string") return null;
+        var trimmed = rawUrl.trim();
+        var u = validateHttpsUrl(trimmed);
+        if (!u) return null;
+        var uri = "newhpw://add/" + encodeURIComponent(trimmed);
+        if (utf8Len(uri) > MAX_URI_BYTES) return null;
+        return { uri: uri, kind: "add", host: u.host };
+      }
+
+      function resolveTarget() {
+        var rawHash = (location.hash || "").replace(/^#/, "").trim();
+        if (rawHash) {
+          if (utf8Len(rawHash) > MAX_URI_BYTES) {
+            return { error: "Fragment input exceeds the 24 KiB limit." };
+          }
+          if (/^newhpw:\/\/crypt1\//i.test(rawHash)) {
+            var cRes = buildCrypt1Uri(rawHash);
+            return cRes ? { result: cRes, fromQuery: false } : { error: "Invalid crypt1 token in URL fragment (expected strict base64url, <= 24 KiB)." };
+          }
+          if (/^newhpw:\/\/add\//i.test(rawHash)) {
+            var encoded = rawHash.replace(/^newhpw:\/\/add\//i, "");
+            var decoded;
+            try {
+              decoded = decodeURIComponent(encoded);
+            } catch (e) {
+              return { error: "Malformed percent-encoding in #newhpw://add/ fragment." };
+            }
+            var aRes = buildAddUri(decoded);
+            return aRes ? { result: aRes, fromQuery: false } : { error: "Invalid URL in #newhpw://add/ fragment (must be https://, <= 24 KiB)." };
+          }
+          if (/^(crypt1|url)=/i.test(rawHash)) {
+            var hp = new URLSearchParams(rawHash);
+            if (hp.has("crypt1")) {
+              var hc = buildCrypt1Uri(hp.get("crypt1"));
+              return hc ? { result: hc, fromQuery: false } : { error: "Invalid #crypt1= token (expected strict base64url, <= 24 KiB)." };
+            }
+            if (hp.has("url")) {
+              var hu = buildAddUri(hp.get("url"));
+              return hu ? { result: hu, fromQuery: false } : { error: "Invalid #url= value (must be https://, <= 24 KiB)." };
+            }
+          }
+          return { error: "Unsupported URL fragment format." };
+        }
+
+        if (utf8Len(location.search || "") > MAX_URI_BYTES) {
+          return { error: "Query string exceeds the 24 KiB limit." };
+        }
+        var params = new URLSearchParams(location.search);
+        if (params.has("crypt1")) {
+          var qc = buildCrypt1Uri(params.get("crypt1"));
+          return qc ? { result: qc, fromQuery: true } : { error: "Invalid ?crypt1= token (expected strict base64url, <= 24 KiB)." };
+        }
+        if (params.has("url")) {
+          var qu = buildAddUri(params.get("url"));
+          return qu ? { result: qu, fromQuery: true } : { error: "Invalid ?url= value (must be https://, <= 24 KiB)." };
+        }
+        return { error: "Missing #crypt1=<token>, #url=<https://...>, or #newhpw://... fragment (preferred over ?query)." };
+      }
+
       var ua = navigator.userAgent || "";
-      var isTG = /Telegram/i.test(ua) || !!(window.TelegramWebviewProxy || window.Telegram && window.Telegram.WebApp);
+      var isTG = /Telegram/i.test(ua) || !!(window.TelegramWebviewProxy || (window.Telegram && window.Telegram.WebApp));
       var os = /Windows/i.test(ua) ? "windows" : /Macintosh|Mac OS/i.test(ua) ? "macos" : /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Linux/i.test(ua) ? "linux" : "unknown";
 
-      document.getElementById("brandTitle").textContent = CFG.brand;
+      document.getElementById("brandTitle").textContent = cfg.brand;
       document.getElementById("osBadge").textContent = "Platform: " + os.toUpperCase() + (isTG ? " · Telegram WebView" : "");
       if (isTG) document.getElementById("tgNotice").style.display = "block";
 
       var dlBtn = document.getElementById("dlBtn");
-      dlBtn.href = CFG.downloads[os] || CFG.downloads.fallback;
-      dlBtn.textContent = "Download new_hpw for " + (os === "unknown" ? "your device" : os.toUpperCase());
-
-      // Resolve target URI from ?crypt1=..., ?url=..., or #newhpw://...
-      var params = new URLSearchParams(location.search);
-      var uri = "";
-      var rawHash = (location.hash || "").replace(/^#/, "").trim();
-      if (params.get("crypt1")) {
-        var c = params.get("crypt1").trim();
-        uri = c.indexOf("newhpw://crypt1/") === 0 ? c : "newhpw://crypt1/" + c;
-      } else if (params.get("url")) {
-        var rawUrl = params.get("url").trim();
-        if (/^https:\/\//i.test(rawUrl)) {
-          uri = "newhpw://add/" + encodeURIComponent(rawUrl);
-        }
-      } else if (/^newhpw:\/\/(crypt1|add)\//i.test(rawHash)) {
-        uri = rawHash;
+      var dlCandidate = cfg.downloads[os] || cfg.downloads.fallback;
+      var dlUrl = validateHttpsUrl(dlCandidate);
+      if (dlUrl) {
+        dlBtn.href = dlUrl.href;
+        dlBtn.textContent = "Download new_hpw for " + (os === "unknown" ? "your device" : os.toUpperCase());
+      } else {
+        dlBtn.style.display = "none";
       }
 
       var openBtn = document.getElementById("openBtn");
       var copyBtn = document.getElementById("copyBtn");
-      var statusEl = document.getElementById("status");
+      var hostBox = document.getElementById("hostBox");
+      var hostValue = document.getElementById("hostValue");
 
-      if (!uri) {
+      var resolved = resolveTarget();
+      if (!resolved.result) {
         openBtn.style.display = "none";
         copyBtn.style.display = "none";
-        statusEl.textContent = "Missing ?crypt1=<token> or ?url=<https://...> query parameter.";
+        setStatus(resolved.error, "err");
         return;
       }
 
-      openBtn.href = uri;
-      statusEl.textContent = "Ready: " + (uri.length > 72 ? uri.slice(0, 72) + "…" : uri);
+      var target = resolved.result;
+      openBtn.href = target.uri;
+      hostBox.style.display = "block";
+      if (target.kind === "add") {
+        hostValue.textContent = target.host;
+      } else {
+        hostValue.textContent = "Encrypted & signed crypt1 envelope (" + utf8Len(target.uri) + " bytes; host verified inside new_hpw)";
+      }
+
+      if (resolved.fromQuery) {
+        setStatus("Ready. Click 'Open in new_hpw' to continue. Tip: prefer #fragment over ?query so links are not logged by HTTP servers.", "warn");
+      } else {
+        setStatus("Ready. Review the target host above and click 'Open in new_hpw' to launch.", "ok");
+      }
 
       copyBtn.addEventListener("click", function () {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(uri).then(function () {
-            statusEl.innerHTML = '<span class="ok">Copied import URI to clipboard.</span>';
+          navigator.clipboard.writeText(target.uri).then(function () {
+            setStatus("Copied import URI to clipboard.", "ok");
+          }).catch(function () {
+            setStatus("Clipboard write blocked by browser; use the manual copy prompt.", "warn");
+            window.prompt("Copy this new_hpw import URI:", target.uri);
           });
         } else {
-          window.prompt("Copy this new_hpw import URI:", uri);
+          window.prompt("Copy this new_hpw import URI:", target.uri);
         }
       });
-
-      // Attempt automatic launch on desktop external browsers (skip inside Telegram WebView).
-      if (!isTG && (os === "windows" || os === "linux" || os === "macos")) {
-        setTimeout(function () { window.location.href = uri; }, 350);
-      }
     })();
   </script>
 </body>

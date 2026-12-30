@@ -11,6 +11,10 @@ use crate::ipc::IpcError;
 
 /// Domain separation customization string for per-frame IPC MACs.
 pub const IPC_FRAME_CUSTOM: &[u8] = b"newhpw-ipc-v1-frame";
+/// Domain separation customization string for client-to-server IPC frame MACs.
+pub const IPC_FRAME_C2S_CUSTOM: &[u8] = b"newhpw-ipc-v1-frame-c2s";
+/// Domain separation customization string for server-to-client IPC frame MACs.
+pub const IPC_FRAME_S2C_CUSTOM: &[u8] = b"newhpw-ipc-v1-frame-s2c";
 /// Domain separation customization string for IPC session key derivation.
 pub const IPC_SESSION_CUSTOM: &[u8] = b"newhpw-ipc-v1-session";
 /// Authenticated frame header size: `u64 BE seq` (8) + `KMAC256-32 tag` (32).
@@ -37,8 +41,7 @@ impl IpcAuthToken {
     }
 
     /// Borrows the underlying 32-byte key material.
-    #[inline]
-    pub const fn as_bytes(&self) -> &[u8; 32] { &self.0 }
+    #[inline] pub const fn as_bytes(&self) -> &[u8; 32] { &self.0 }
 
     /// Derives a fresh per-connection session token from client & server nonces.
     pub fn derive_session_key(&self, client_nonce: &[u8; 32], server_nonce: &[u8; 32]) -> Self {
@@ -51,34 +54,40 @@ impl IpcAuthToken {
     }
 }
 
-impl Clone for IpcAuthToken {
-    fn clone(&self) -> Self { Self(self.0) }
-}
-
-impl Drop for IpcAuthToken {
-    fn drop(&mut self) { zeroize_slice(&mut self.0); }
-}
-
+impl Clone for IpcAuthToken { fn clone(&self) -> Self { Self(self.0) } }
+impl Drop for IpcAuthToken { fn drop(&mut self) { zeroize_slice(&mut self.0); } }
 impl fmt::Debug for IpcAuthToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("IpcAuthToken([REDACTED])")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("IpcAuthToken([REDACTED])") }
 }
 
 /// Computes the 32-byte KMAC256 authentication tag over `seq (u64 BE) || body`.
 pub fn sign_ipc_frame(key: &[u8; 32], seq: u64, body: &[u8]) -> [u8; 32] {
+    sign_ipc_frame_with_custom(key, IPC_FRAME_CUSTOM, seq, body)
+}
+
+/// Computes a direction-separated per-frame KMAC256 tag (`is_c2s`: client->server vs server->client).
+pub fn sign_ipc_frame_dir(key: &[u8; 32], is_c2s: bool, seq: u64, body: &[u8]) -> [u8; 32] {
+    let custom = if is_c2s { IPC_FRAME_C2S_CUSTOM } else { IPC_FRAME_S2C_CUSTOM };
+    sign_ipc_frame_with_custom(key, custom, seq, body)
+}
+
+fn sign_ipc_frame_with_custom(key: &[u8; 32], custom: &[u8], seq: u64, body: &[u8]) -> [u8; 32] {
     let seq_bytes = seq.to_be_bytes();
     let total = 8usize.saturating_add(body.len());
     if total <= STACK_MAC_BUF_LEN {
         let mut stack = [0u8; STACK_MAC_BUF_LEN];
         stack[..8].copy_from_slice(&seq_bytes);
         stack[8..total].copy_from_slice(body);
-        kmac256_32(key, IPC_FRAME_CUSTOM, &stack[..total])
+        let tag = kmac256_32(key, custom, &stack[..total]);
+        zeroize_slice(&mut stack[..total]);
+        tag
     } else {
         let mut buf = Vec::with_capacity(total);
         buf.extend_from_slice(&seq_bytes);
         buf.extend_from_slice(body);
-        kmac256_32(key, IPC_FRAME_CUSTOM, &buf)
+        let tag = kmac256_32(key, custom, &buf);
+        zeroize_slice(&mut buf);
+        tag
     }
 }
 
@@ -114,25 +123,16 @@ pub fn seal_ipc_frame(key: &[u8; 32], seq: u64, body: &[u8]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// Authenticates and opens `[seq][tag][body]`, advancing `next_min_seq` ONLY after
-/// constant-time MAC verification and anti-replay checks succeed.
+/// Authenticates and opens `[seq][tag][body]`, advancing `next_min_seq` ONLY after checks succeed.
 pub fn open_ipc_frame<'a>(
-    key: &[u8; 32],
-    next_min_seq: &mut u64,
-    frame: &'a [u8],
+    key: &[u8; 32], next_min_seq: &mut u64, frame: &'a [u8],
 ) -> Result<(u64, &'a [u8]), IpcError> {
-    if frame.len() < AUTH_HEADER_LEN {
-        return Err(IpcError::AuthFailed);
-    }
-    let seq = u64::from_be_bytes([
-        frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7],
-    ]);
+    if frame.len() < AUTH_HEADER_LEN { return Err(IpcError::AuthFailed); }
+    let seq = u64::from_be_bytes([frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7]]);
     let mut tag = [0u8; 32];
     tag.copy_from_slice(&frame[8..40]);
     let body = &frame[40..];
     verify_ipc_frame(key, seq, *next_min_seq, body, &tag)?;
-    *next_min_seq = seq
-        .checked_add(1)
-        .ok_or(IpcError::ReplayDetected { seq, min_expected: *next_min_seq })?;
+    *next_min_seq = seq.checked_add(1).ok_or(IpcError::ReplayDetected { seq, min_expected: *next_min_seq })?;
     Ok((seq, body))
 }

@@ -2,6 +2,7 @@
 
 pub mod guard;
 pub mod restore;
+mod validate;
 pub mod wininet_ffi;
 pub(crate) mod wininet_ops;
 

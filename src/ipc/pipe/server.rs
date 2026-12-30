@@ -43,19 +43,10 @@ pub struct PipeServerConfig {
 impl PipeServerConfig {
     /// Creates a hardened default config for `session_id` and `peer_policy`.
     pub fn new(session_id: impl Into<String>, peer_policy: AllowedPeerPolicy) -> Self {
-        Self {
-            session_id: session_id.into(),
-            peer_policy,
-            max_instances: 8,
-            in_buffer_bytes: 65_536,
-            out_buffer_bytes: 65_536,
-        }
+        Self { session_id: session_id.into(), peer_policy, max_instances: 8, in_buffer_bytes: 65_536, out_buffer_bytes: 65_536 }
     }
-
     /// Returns the validated `\\.\pipe\newhpw-v1-<session>` Win32 path.
-    pub fn pipe_path(&self) -> Result<String, IpcError> {
-        format_pipe_name(&self.session_id)
-    }
+    pub fn pipe_path(&self) -> Result<String, IpcError> { format_pipe_name(&self.session_id) }
 }
 
 /// Hardened Windows Named Pipe listener with per-session SDDL and peer path verification.
@@ -100,17 +91,26 @@ impl NamedPipeServer {
         if unsafe { ConnectNamedPipe(handle.as_raw(), ptr::null_mut()) } == 0 {
             let code = Win32Error::last_error().code();
             if code != ERROR_PIPE_CONNECTED {
-                self.pending = Some(handle);
+                // SAFETY: Disconnect and drop broken instance instead of re-queuing it.
+                unsafe { let _ = DisconnectNamedPipe(handle.as_raw()); }
+                drop(handle);
                 return Err(IpcError::OsError { func: "ConnectNamedPipe", code });
             }
         }
         // SAFETY: `handle` is a live connected server pipe instance owned by this function.
         match unsafe { verify_pipe_client(handle.as_raw(), &self.config.peer_policy) } {
-            Ok(peer) => Ok((WinNamedPipeStream::new(handle, true), peer)),
+            Ok(peer) => {
+                if self.pending.is_none() {
+                    self.pending = self.create_instance(false).ok();
+                }
+                Ok((WinNamedPipeStream::new(handle, true), peer))
+            }
             Err(reject) => {
                 // SAFETY: Immediately disconnect unauthorized peer before reading.
-                unsafe { let _ = DisconnectNamedPipe(handle.as_raw()); }
-                self.pending = Some(handle);
+                let disconnected = unsafe { DisconnectNamedPipe(handle.as_raw()) } != 0;
+                if disconnected && self.pending.is_none() {
+                    self.pending = Some(handle);
+                }
                 Err(reject)
             }
         }
@@ -127,14 +127,9 @@ impl NamedPipeServer {
         // SAFETY: `pipe_wide` is NUL-terminated UTF-16; `sa` borrows live `self.sd`.
         let raw = unsafe {
             CreateNamedPipeW(
-                self.pipe_wide.as_ptr(),
-                open_mode,
-                pipe_mode,
+                self.pipe_wide.as_ptr(), open_mode, pipe_mode,
                 self.config.max_instances.clamp(1, 255),
-                self.config.out_buffer_bytes,
-                self.config.in_buffer_bytes,
-                5_000,
-                &sa,
+                self.config.out_buffer_bytes, self.config.in_buffer_bytes, 5_000, &sa,
             )
         };
         // SAFETY: Takes exclusive ownership of freshly created pipe handle.

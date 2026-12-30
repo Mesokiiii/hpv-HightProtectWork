@@ -2,6 +2,7 @@
 
 use crate::protocol::{ProxyKind, ServerProfile};
 use crate::storage::config_gen::json_fmt::{push_kv_bool, push_kv_str, push_kv_u64};
+pub use crate::storage::config_gen::xray_extra_opts::{generate_xray_config_with_options, XrayExtraOptions};
 use crate::storage::config_gen::xray_options::{append_ordered_user_rules_str, XrayRuntimeHints};
 use crate::storage::config_gen::xray_outbound::append_proxy_outbound;
 use crate::storage::config_gen::xray_raw_sanitize::sanitize_xray_json_with_hints;
@@ -11,21 +12,23 @@ use crate::storage::store::route_codec::RouteRule;
 use crate::storage::store::settings::AppSettings;
 use crate::storage::StorageError;
 
-/// Priority-0 safety CIDRs (unspecified, loopback, link-local, multicast, broadcast).
+/// Priority-0 safety CIDRs (unspecified, loopback, link-local, bench/NAT64/reserved, multicast, broadcast).
 pub(crate) const SAFETY_DIRECT_RULE: &str = concat!(
     "{\"type\":\"field\",\"ip\":[",
-    "\"0.0.0.0/8\",\"127.0.0.0/8\",\"169.254.0.0/16\",",
-    "\"224.0.0.0/4\",\"255.255.255.255/32\",\"::1/128\",\"fe80::/10\",\"ff00::/8\"",
+    "\"0.0.0.0/8\",\"127.0.0.0/8\",\"169.254.0.0/16\",\"192.0.0.0/24\",\"198.18.0.0/15\",",
+    "\"224.0.0.0/4\",\"240.0.0.0/4\",\"255.255.255.255/32\",\"::/128\",\"::1/128\",",
+    "\"::ffff:0:0/96\",\"64:ff9b::/96\",\"fe80::/10\",\"ff00::/8\"",
     "],\"outboundTag\":\"direct\"}"
 );
 
-/// Standalone RFC1918 / CGNAT / loopback / link-local / ULA / multicast direct routing rule
+/// Standalone RFC1918 / CGNAT / loopback / link-local / ULA / reserved / multicast direct routing rule
 /// (runs cleanly without requiring external `geoip.dat`).
 pub(crate) const PRIVATE_LAN_RULE: &str = concat!(
     "{\"type\":\"field\",\"ip\":[",
-    "\"0.0.0.0/8\",\"127.0.0.0/8\",\"10.0.0.0/8\",\"100.64.0.0/10\",",
-    "\"172.16.0.0/12\",\"192.168.0.0/16\",\"169.254.0.0/16\",",
-    "\"224.0.0.0/4\",\"255.255.255.255/32\",\"::1/128\",\"fc00::/7\",\"fe80::/10\",\"ff00::/8\"",
+    "\"0.0.0.0/8\",\"127.0.0.0/8\",\"10.0.0.0/8\",\"100.64.0.0/10\",\"172.16.0.0/12\",",
+    "\"192.0.0.0/24\",\"192.168.0.0/16\",\"198.18.0.0/15\",\"169.254.0.0/16\",",
+    "\"224.0.0.0/4\",\"240.0.0.0/4\",\"255.255.255.255/32\",\"::/128\",\"::1/128\",",
+    "\"::ffff:0:0/96\",\"64:ff9b::/96\",\"fc00::/7\",\"fe80::/10\",\"ff00::/8\"",
     "],\"outboundTag\":\"direct\"}"
 );
 
@@ -61,7 +64,7 @@ pub fn generate_xray_config_with_hints(
 ) -> Result<String, StorageError> {
     let level = hints.validate()?;
     settings.validate()?;
-    if profile.kind == ProxyKind::XrayJson || profile.get_extra("xray_json").is_some() {
+    if profile.kind == ProxyKind::XrayJson {
         let base = sanitize_xray_json_with_hints(profile, settings, rules, hints)?;
         return apply_runtime_hints_to_json(&base, hints, settings.dpi_bypass);
     }
@@ -133,7 +136,9 @@ fn append_routing(
         "blocked" => {
             out.push_str(",{\"type\":\"field\",\"network\":\"tcp,udp\",\"outboundTag\":\"direct\"}");
         }
-        _ => {}
+        _ => {
+            out.push_str(",{\"type\":\"field\",\"network\":\"tcp,udp\",\"outboundTag\":\"proxy\"}");
+        }
     }
     out.push_str("]}");
     Ok(())

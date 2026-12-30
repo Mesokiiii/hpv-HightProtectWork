@@ -96,7 +96,13 @@ mod imp {
         loop {
             // SAFETY: `fd` is open and `&mut val` provides 8 writable bytes.
             let rc = unsafe { read(fd, (&mut val as *mut u64).cast(), 8) };
-            if rc >= 0 { return Ok(val); }
+            if rc == 8 { return Ok(val); }
+            if rc >= 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "short eventfd/timerfd read",
+                ));
+            }
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted { continue; }
             if err.kind() == io::ErrorKind::WouldBlock { return Ok(0); }

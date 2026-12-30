@@ -39,6 +39,7 @@ fn test_event_loop_batch_dispatch_and_shutdown() {
                 (1, IoOp::Read, 64, 10, 100),
                 (2, IoOp::Write, 128, 11, 200),
                 (3, IoOp::TunRead, 256, 12, 300),
+                (0, IoOp::Shutdown, 0, u32::MAX, 0),
             ]
         );
         assert_eq!(ev_loop.dispatched_count(), 4);

@@ -17,10 +17,17 @@ pub fn read_handshake_frame<R: Read>(
     reader: &mut R,
     expected_wire_len: usize,
 ) -> Result<Vec<u8>, TunnelError> {
+    let max_wire = FRAME_PREFIX_LEN + (u16::MAX as usize);
+    if expected_wire_len < FRAME_PREFIX_LEN || expected_wire_len > max_wire {
+        return Err(TunnelError::InvalidLength {
+            expected: max_wire,
+            actual: expected_wire_len,
+        });
+    }
     let mut prefix = [0u8; FRAME_PREFIX_LEN];
     reader.read_exact(&mut prefix)?;
     let body_len = u16::from_be_bytes(prefix) as usize;
-    let expected_body = expected_wire_len.saturating_sub(FRAME_PREFIX_LEN);
+    let expected_body = expected_wire_len - FRAME_PREFIX_LEN;
     if body_len != expected_body {
         return Err(TunnelError::InvalidLength {
             expected: expected_body,

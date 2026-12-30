@@ -5,6 +5,7 @@ pub mod consts;
 pub mod handshake;
 pub mod proto;
 pub mod relay;
+mod relay_dpi;
 
 pub use auth::Socks5Credentials;
 pub use consts::*;

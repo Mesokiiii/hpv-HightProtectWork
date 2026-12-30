@@ -17,7 +17,7 @@ pub struct TlsRecordHeader {
 /// Parses a 5-byte TLS record header without allocation.
 #[inline]
 pub fn parse_record_header(buf: &[u8]) -> Option<TlsRecordHeader> {
-    if buf.len() < TLS_RECORD_HEADER_LEN || buf[1] != 0x03 || buf[2] > 0x04 {
+    if buf.len() < TLS_RECORD_HEADER_LEN || buf[1] != 0x03 || buf[2] > 0x03 {
         return None;
     }
     Some(TlsRecordHeader {
@@ -33,7 +33,7 @@ pub fn is_tls_client_hello(buf: &[u8]) -> bool {
     buf.len() >= 9
         && buf[0] == TLS_CONTENT_HANDSHAKE
         && buf[1] == 0x03
-        && buf[2] <= 0x04
+        && buf[2] <= 0x03
         && buf[5] == TLS_HANDSHAKE_CLIENT_HELLO
 }
 
@@ -47,13 +47,16 @@ pub fn find_sni_offset(buf: &[u8]) -> Option<(usize, usize)> {
     if hdr.content_type != TLS_CONTENT_HANDSHAKE || buf.len() < 9 {
         return None;
     }
-    let rec_end = TLS_RECORD_HEADER_LEN.checked_add(hdr.length as usize)?.min(buf.len());
-    if rec_end < 9 || buf[5] != TLS_HANDSHAKE_CLIENT_HELLO {
+    let rec_end = TLS_RECORD_HEADER_LEN.checked_add(hdr.length as usize)?;
+    if rec_end > buf.len() || rec_end < 9 || buf[5] != TLS_HANDSHAKE_CLIENT_HELLO {
         return None;
     }
 
     let hs_len = ((buf[6] as usize) << 16) | ((buf[7] as usize) << 8) | (buf[8] as usize);
-    let hs_end = 9usize.checked_add(hs_len)?.min(rec_end);
+    let hs_end = 9usize.checked_add(hs_len)?;
+    if hs_end > rec_end {
+        return None;
+    }
 
     // Skip legacy_version (2) + random (32), then session_id (u8), cipher_suites (u16),
     // and compression_methods (u8).
@@ -70,7 +73,10 @@ pub fn find_sni_offset(buf: &[u8]) -> Option<(usize, usize)> {
     }
     let ext_total = read_u16(buf, pos);
     pos += 2;
-    let ext_end = pos.checked_add(ext_total)?.min(hs_end);
+    let ext_end = pos.checked_add(ext_total)?;
+    if ext_end > hs_end {
+        return None;
+    }
 
     while pos + 4 <= ext_end {
         let etype = read_u16(buf, pos) as u16;

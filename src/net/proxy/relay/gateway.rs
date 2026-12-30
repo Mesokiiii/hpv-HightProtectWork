@@ -14,6 +14,7 @@ const WAKE_POKE_TIMEOUT: Duration = Duration::from_millis(50);
 /// Dual-port (HTTP + SOCKS5) lock-free local loopback TCP proxy relay for A/B upstream switching.
 pub struct LocalProxyRelay {
     shared: Arc<RelayShared>,
+    wake_ip: Ipv4Addr,
     listen_ports: RelayPorts,
     http_thread: Option<JoinHandle<()>>,
     socks_thread: Option<JoinHandle<()>>,
@@ -33,6 +34,7 @@ impl LocalProxyRelay {
             return Err(io::Error::new(ErrorKind::InvalidInput, "listen_http and listen_socks must differ when non-zero"));
         }
 
+        let wake_ip = if bind_ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { bind_ip };
         let http_listener = TcpListener::bind(SocketAddr::from((bind_ip, listen_http)))?;
         let actual_http = http_listener.local_addr()?.port();
         let socks_listener = TcpListener::bind(SocketAddr::from((bind_ip, listen_socks)))?;
@@ -52,7 +54,7 @@ impl LocalProxyRelay {
             Ok(h) => h,
             Err(err) => {
                 shared.mark_stopped();
-                poke_loopback(actual_http);
+                poke_loopback(wake_ip, actual_http);
                 let _ = http_thread.join();
                 return Err(err);
             }
@@ -60,6 +62,7 @@ impl LocalProxyRelay {
 
         Ok(Self {
             shared,
+            wake_ip,
             listen_ports: RelayPorts {
                 http_port: actual_http,
                 socks_port: actual_socks,
@@ -94,10 +97,10 @@ impl LocalProxyRelay {
     pub fn stop(&mut self) {
         self.shared.mark_stopped();
         if self.http_thread.is_some() {
-            poke_loopback(self.listen_ports.http_port);
+            poke_loopback(self.wake_ip, self.listen_ports.http_port);
         }
         if self.socks_thread.is_some() {
-            poke_loopback(self.listen_ports.socks_port);
+            poke_loopback(self.wake_ip, self.listen_ports.socks_port);
         }
         if let Some(h) = self.http_thread.take() {
             let _ = h.join();
@@ -132,9 +135,9 @@ fn accept_loop(listener: TcpListener, shared: Arc<RelayShared>, is_http: bool) {
     }
 }
 
-fn poke_loopback(port: u16) {
+fn poke_loopback(ip: Ipv4Addr, port: u16) {
     if port != 0 {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let addr = SocketAddr::from((ip, port));
         let _ = TcpStream::connect_timeout(&addr, WAKE_POKE_TIMEOUT);
     }
 }

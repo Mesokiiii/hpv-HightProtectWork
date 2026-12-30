@@ -78,7 +78,7 @@ impl DashboardState {
         format!(
             "{} | Profile: {} | Epoch: {} | RTT: {} ms",
             self.phase.as_str(),
-            self.active_profile,
+            sanitize_ui_line(&self.active_profile),
             self.epoch,
             self.rtt_ms
         )
@@ -98,7 +98,7 @@ impl DashboardState {
                 "Notice       : {}"
             ),
             self.phase.as_str(),
-            self.active_profile,
+            sanitize_ui_line(&self.active_profile),
             self.profile_count,
             self.cipher_suite,
             self.epoch,
@@ -107,9 +107,14 @@ impl DashboardState {
             format_bytes(self.rx_bytes),
             if self.kill_switch_armed { "ARMED" } else { "OFF" },
             if self.system_proxy_active { "ON" } else { "OFF" },
-            self.last_message,
+            sanitize_ui_line(&self.last_message),
         )
     }
+}
+
+/// Strips NUL, CR, and LF characters before sending untrusted text to Win32 `SetWindowTextW`.
+pub(crate) fn sanitize_ui_line(s: &str) -> String {
+    s.chars().filter(|&c| !matches!(c, '\0' | '\r' | '\n')).collect()
 }
 
 /// Formats a byte counter into human-readable IEC units without allocations beyond output.

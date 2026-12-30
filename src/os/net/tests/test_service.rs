@@ -41,7 +41,12 @@ fn service_state_transitions_and_control_signals() {
 #[test]
 fn autostart_dry_run_quoting_and_injection_defense() {
     assert!(AutoStartPlan::build("hpw", "C:\\bad\"path\\hpw.exe", &[]).is_err());
+    assert!(AutoStartPlan::build("hpw", "relative\\hpw.exe", &[]).is_err());
     assert!(AutoStartPlan::build("hpw", "C:\\hpw.exe", &["--bad\narg"]).is_err());
+    let bs = AutoStartPlan::build("hpw", "C:\\hpw.exe", &["C:\\dir with space\\"]).unwrap();
+    assert_eq!(bs.command_line, "\"C:\\hpw.exe\" \"C:\\dir with space\\\\\"");
+    let tab = AutoStartPlan::build("hpw", "C:\\hpw.exe", &["a\tb"]).unwrap();
+    assert_eq!(tab.command_line, "\"C:\\hpw.exe\" \"a\tb\"");
 
     let mut auto = AutoStart::new_dry_run("new_hpw").expect("valid app name");
     assert!(!auto.is_enabled().unwrap());
@@ -63,7 +68,7 @@ fn raii_drop_safety_in_dry_run() {
     {
         let mut ks = KillSwitch::new_dry_run();
         let cfg = KillSwitchConfig::new(0x10, Vec::new()).with_dry_run(true);
-        assert_eq!(ks.arm(&cfg).unwrap(), 31);
+        assert_eq!(ks.arm(&cfg).unwrap(), 39);
         assert!(ks.is_armed());
     }
     {

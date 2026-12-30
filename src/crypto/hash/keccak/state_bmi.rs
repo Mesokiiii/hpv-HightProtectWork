@@ -82,11 +82,13 @@ unsafe fn permute_bmi_inplace(state: &mut [u64; 25]) {
     let mut a = *state;
     let mut r = 0usize;
     while r < ROUNDS {
-        let e = round_bmi_step!(a, RC[r]);
+        let mut e = round_bmi_step!(a, RC[r]);
         a = round_bmi_step!(e, RC[r + 1]);
+        e.zeroize();
         r += 2;
     }
     *state = a;
+    a.zeroize();
 }
 
 #[inline(always)]

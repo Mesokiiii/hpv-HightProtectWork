@@ -96,7 +96,7 @@ fn crash_lockdown_survives_failed_reconnect_and_clears_on_disconnect() {
     assert!(matches!(ctrl.handle(IpcCommand::Connect { profile_id: prof.id.clone(), tun_mode: true }), IpcResponse::Ok { .. }));
     assert!(matches!(ctrl.handle(IpcCommand::SetKillSwitch { enabled: true }), IpcResponse::Ok { .. }));
 
-    ctrl.enter_crash_lockdown();
+    ctrl.enter_crash_lockdown().expect("enter crash lockdown");
     match ctrl.handle(IpcCommand::Status) {
         IpcResponse::Status { connected, active_profile, tun_mode, kill_switch, kill_switch_desired, kill_switch_lockdown, .. } => {
             assert!(!connected && !tun_mode && active_profile.as_deref() == Some(prof.id.as_str()));
@@ -134,7 +134,7 @@ fn set_kill_switch_false_clears_lockdown_and_desired() {
     let prof = ctrl.import_uri(TEST_URI).expect("import");
     assert!(matches!(ctrl.handle(IpcCommand::Connect { profile_id: prof.id, tun_mode: true }), IpcResponse::Ok { .. }));
     assert!(matches!(ctrl.handle(IpcCommand::SetKillSwitch { enabled: true }), IpcResponse::Ok { .. }));
-    ctrl.enter_crash_lockdown();
+    ctrl.enter_crash_lockdown().expect("enter crash lockdown");
     assert!(ctrl.ks.is_lockdown());
     assert!(matches!(ctrl.handle(IpcCommand::SetKillSwitch { enabled: false }), IpcResponse::Ok { .. }));
     assert!(!ctrl.ks.is_armed() && !ctrl.ks.is_lockdown() && !ctrl.ks.is_desired());

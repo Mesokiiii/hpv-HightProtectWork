@@ -4,7 +4,7 @@ use core::ops::Deref;
 use core::slice;
 
 use super::adapter::WintunSession;
-use super::ffi::{ERROR_NO_MORE_ITEMS, WINTUN_MAX_IP_PACKET_SIZE};
+use super::ffi::{ERROR_BUFFER_OVERFLOW, ERROR_NO_MORE_ITEMS, WINTUN_MAX_IP_PACKET_SIZE};
 pub use super::loopback::LoopbackTun;
 use crate::net::tun::TunError;
 use crate::os::win32::Win32Error;
@@ -55,7 +55,15 @@ impl WintunSession {
                 Err(TunError::Closed)
             };
         }
-        Ok(ReceivedPacket { session: self, ptr, len: size as usize })
+        let pkt_len = size as usize;
+        if pkt_len == 0 || pkt_len > WINTUN_MAX_IP_PACKET_SIZE {
+            // SAFETY: Matches pointer returned by `WintunReceivePacket`; release slot before returning error.
+            unsafe {
+                (self.lib().api().release_receive_packet)(self.raw_handle(), ptr);
+            }
+            return Err(TunError::PacketTooLarge(pkt_len));
+        }
+        Ok(ReceivedPacket { session: self, ptr, len: pkt_len })
     }
 
     /// Receive one IP packet into `dst` and immediately release the Wintun ring slot.
@@ -88,7 +96,12 @@ impl WintunSession {
             (self.lib().api().allocate_send_packet)(self.raw_handle(), pkt.len() as u32)
         };
         if buf.is_null() {
-            return Err(TunError::WouldBlock);
+            let err = Win32Error::last_error().code();
+            return if err == ERROR_BUFFER_OVERFLOW {
+                Err(TunError::WouldBlock)
+            } else {
+                Err(TunError::Closed)
+            };
         }
         // SAFETY: `buf` is valid for `pkt.len()` writable bytes until `WintunSendPacket`.
         unsafe {

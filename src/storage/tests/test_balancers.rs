@@ -11,7 +11,7 @@ use crate::storage::store::sub_codec::{decode_subscription, encode_subscription,
 
 #[test]
 fn wal_subscription_v4_roundtrip_and_v1_v2_v3_backward_compat() {
-    let entry = SubscriptionEntry {
+    let mut entry = SubscriptionEntry {
         tag: "catalyc".into(), url: "https://sub.catalyc.example/v1".into(),
         meta: SubscriptionMeta {
             upload: 111, download: 222, total: 9999, expire: 1_900_000_000,
@@ -26,6 +26,7 @@ fn wal_subscription_v4_roundtrip_and_v1_v2_v3_backward_compat() {
             ..Default::default()
         },
     };
+    entry.meta.sync_legacy_policy_bits();
     let enc = encode_subscription(&entry);
     assert_eq!(enc[0], 5);
     assert_eq!(decode_subscription(&enc).expect("decode v5"), entry);
@@ -76,7 +77,8 @@ fn sanitize_untrusted_xray_json_preserves_balancers_and_strips_hostiles() {
         "outbounds": [
             {"tag": "p-1", "protocol": "vless", "settings": {"vnext": [{"address": "edge.example", "port": 443, "users": [{"id": "11111111-2222-3333-4444-555555555555"}]}]},
              "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "edge.example", "allowInsecure": true}, "sockopt": {"tcpFastOpen": true, "mark": 255}}},
-            {"tag": "to-others", "protocol": "loopback", "settings": {"inboundTag": "socks"}},
+            {"tag": "to-others", "protocol": "loopback", "settings": {"inboundTag": "bal-loop"}},
+            {"tag": "hijack-socks", "protocol": "loopback", "settings": {"inboundTag": "socks"}},
             {"tag": "frag-out", "protocol": "freedom", "settings": {"fragment": {"packets": "tlshello", "length": "10-20", "interval": "10"}}}
         ],
         "routing": {
@@ -102,7 +104,7 @@ fn sanitize_untrusted_xray_json_preserves_balancers_and_strips_hostiles() {
     ] { assert!(out.contains(keep), "missing '{keep}' in {out}"); }
     for drop in [
         "\"0.0.0.0\"", "\"api\"", "\"stats\"", "\"policy\"", "\"allowInsecure\":true",
-        "/tmp/pwn", "file:///etc/passwd", "geoip:private", "\"mark\":255",
+        "/tmp/pwn", "file:///etc/passwd", "geoip:private", "\"mark\":255", "hijack-socks",
     ] { assert!(!out.contains(drop), "unexpected '{drop}' in {out}"); }
 
     let mut obs_prof = ServerProfile::new(ProxyKind::XrayJson, "edge.example".into(), 443);

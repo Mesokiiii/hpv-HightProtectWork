@@ -18,7 +18,6 @@ use crate::app::ui::dashboard::DashboardState;
 use crate::app::ui::win32_window::launch_gui;
 use crate::lowlevel::arch::cpuid::CpuFeatures;
 use crate::net::tunnel::probe::{compute_stats, ping_batch};
-use crate::protocol::parse_proxy_uri;
 use crate::routing::{RouteAction, RoutingEngine};
 use crate::storage::ProfileStore;
 
@@ -62,13 +61,13 @@ pub fn execute(cmd: CliCommand) -> i32 {
         CliCommand::ExportXray { profile_id, socks_port, http_port, loglevel } => {
             run_export_xray(&profile_id, socks_port, http_port, &loglevel)
         }
-        CliCommand::Serve { bind_addr, psk_hex } => run_serve(&bind_addr, &psk_hex),
+        CliCommand::Serve { bind_addr, psk_hex } => run_serve(&bind_addr, psk_hex.as_deref()),
         CliCommand::RouteCheck { target } => run_route_check(&target),
         CliCommand::SystemdUnit { target } => run_systemd_unit(&target),
-        CliCommand::NftKillSwitch { server_endpoint, tun_ifname, udp } => {
-            run_nft_killswitch(&server_endpoint, &tun_ifname, udp)
+        CliCommand::NftKillSwitch { server_endpoint, tun_ifname, udp, no_lan, no_dhcp } => {
+            run_nft_killswitch(&server_endpoint, &tun_ifname, udp, no_lan, no_dhcp)
         }
-        CliCommand::NetHeal { dry_run } => run_net_heal(dry_run),
+        CliCommand::NetHeal { dry_run, force } => run_net_heal(dry_run, force),
         CliCommand::ResilienceCheck => run_resilience_check(),
         CliCommand::Partner(cmd) => match run_partner_cmd(cmd) {
             Ok(out) => { print!("{out}"); 0 } Err(err) => { eprintln!("partner error: {err}"); 1 }
@@ -104,15 +103,16 @@ fn run_ping(targets: &[String]) -> i32 {
 }
 
 fn run_import(uri: &str) -> i32 {
-    let profile = match DaemonController::open(&default_data_dir(), true).and_then(|mut c| c.import_uri(uri)) {
+    let mut ctrl = match DaemonController::open(&default_data_dir(), true) {
+        Ok(c) => c,
+        Err(err) => { eprintln!("import storage error: {err}"); return 1; }
+    };
+    let profile = match ctrl.import_uri(uri) {
         Ok(p) => p,
-        Err(_) => match parse_proxy_uri(uri) {
-            Ok(p) => p,
-            Err(err) => { eprintln!("import parse error: {err}"); return 1; }
-        },
+        Err(err) => { eprintln!("import error: {err}"); return 1; }
     };
     println!(
-        "Parsed OK: id={} kind={:?} name={} endpoint={}:{} security={} net={}",
+        "Imported OK: id={} kind={:?} name={} endpoint={}:{} security={} net={}",
         profile.id, profile.kind, profile.name, profile.host, profile.port,
         profile.security, profile.network
     );

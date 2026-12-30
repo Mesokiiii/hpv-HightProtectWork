@@ -101,7 +101,7 @@ pub(crate) fn poll_iocp_batch(
         )
     };
     if ok != 0 {
-        return Ok(removed as usize);
+        return Ok((removed as usize).min(entries.len()));
     }
     let err = Win32Error::last_error();
     if err.code() == WAIT_TIMEOUT { Ok(0) } else { Err(err) }

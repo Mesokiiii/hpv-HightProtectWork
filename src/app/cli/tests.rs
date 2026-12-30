@@ -42,17 +42,19 @@ fn parse_parameterized_and_linux_commands() {
     });
     let psk = "ab".repeat(32);
     assert_eq!(parse_args(["--serve", "0.0.0.0:8443", psk.as_str()]).unwrap(),
-        CliCommand::Serve { bind_addr: "0.0.0.0:8443".into(), psk_hex: psk });
+        CliCommand::Serve { bind_addr: "0.0.0.0:8443".into(), psk_hex: Some(psk) });
+    assert_eq!(parse_args(["--serve", "0.0.0.0:8443"]).unwrap(),
+        CliCommand::Serve { bind_addr: "0.0.0.0:8443".into(), psk_hex: None });
     assert_eq!(parse_args(["--systemd-unit"]).unwrap(), CliCommand::SystemdUnit { target: "hpwd".into() });
     assert_eq!(parse_args(["systemd-unit", "server"]).unwrap(), CliCommand::SystemdUnit { target: "server".into() });
     assert_eq!(parse_args(["--nft-killswitch", "203.0.113.10:443"]).unwrap(),
-        CliCommand::NftKillSwitch { server_endpoint: "203.0.113.10:443".into(), tun_ifname: "hpw0".into(), udp: false });
-    assert_eq!(parse_args(["--nft-killswitch", "[2001:db8::1]:8443", "--tun", "tun0", "--udp"]).unwrap(),
-        CliCommand::NftKillSwitch { server_endpoint: "[2001:db8::1]:8443".into(), tun_ifname: "tun0".into(), udp: true });
+        CliCommand::NftKillSwitch { server_endpoint: "203.0.113.10:443".into(), tun_ifname: "hpw0".into(), udp: false, no_lan: false, no_dhcp: false });
+    assert_eq!(parse_args(["--nft-killswitch", "[2001:db8::1]:8443", "--tun", "tun0", "--udp", "--no-lan", "--no-dhcp"]).unwrap(),
+        CliCommand::NftKillSwitch { server_endpoint: "[2001:db8::1]:8443".into(), tun_ifname: "tun0".into(), udp: true, no_lan: true, no_dhcp: true });
     assert_eq!(parse_args(["--nft-killswitch", "198.51.100.7:51820", "--tun=wg0"]).unwrap(),
-        CliCommand::NftKillSwitch { server_endpoint: "198.51.100.7:51820".into(), tun_ifname: "wg0".into(), udp: false });
-    for (argv, dry_run) in [(&["--net-heal"][..], false), (&["--net-heal", "--dry-run"], true), (&["--recover"], false), (&["recover", "--dry-run"], true)] {
-        assert_eq!(parse_args(argv.iter().copied()).unwrap(), CliCommand::NetHeal { dry_run });
+        CliCommand::NftKillSwitch { server_endpoint: "198.51.100.7:51820".into(), tun_ifname: "wg0".into(), udp: false, no_lan: false, no_dhcp: false });
+    for (argv, dry_run, force) in [(&["--net-heal"][..], false, false), (&["--net-heal", "--dry-run"][..], true, false), (&["--net-heal", "--force"][..], false, true), (&["--recover", "--dry-run", "--force"][..], true, true)] {
+        assert_eq!(parse_args(argv.iter().copied()).unwrap(), CliCommand::NetHeal { dry_run, force });
     }
 }
 
@@ -77,7 +79,7 @@ fn parse_errors_on_missing_args_and_unknown_cmds() {
         &["--import-sub", "https://sub.example/a", "--ua"], &["--import-sub", "https://sub.example/a", "--ua="],
         &["--import-sub", "https://sub.example/a", "--hwid"], &["--import-sub", "https://sub.example/a", "--hwid= "],
         &["--import-sub", "https://sub.example/a", "--bad"], &["--import-sub", "https://sub.example/a", "extra"],
-        &["--serve"], &["--serve", "127.0.0.1:8443"], &["--route-check"], &["--systemd-unit", "bogus"],
+        &["--serve"], &["--serve", "127.0.0.1:8443", "aa", "extra"], &["--route-check"], &["--systemd-unit", "bogus"],
         &["--systemd-unit", "hpwd", "extra"], &["--nft-killswitch"], &["--nft-killswitch", "not-an-ip:443"],
         &["--nft-killswitch", "1.1.1.1:0"], &["--nft-killswitch", "1.1.1.1:443", "--tun"],
         &["--nft-killswitch", "1.1.1.1:443", "--bad"], &["--net-heal", "--bogus"], &["--nonexistent"],
@@ -89,11 +91,11 @@ fn linux_and_resilience_cli_helpers_render_cleanly() {
     let hpwd = render_systemd_unit_cli("hpwd").expect("hpwd unit");
     assert!(hpwd.contains("[Service]") && hpwd.contains("hpwd"));
     let srv = render_systemd_unit_cli("server").expect("server unit");
-    assert!(srv.contains("[Service]") && srv.contains("--serve") && render_systemd_unit_cli("invalid").is_err());
-    let tcp = render_nft_killswitch_cli("203.0.113.10:443", "hpw0", false).expect("nft tcp");
-    assert!(tcp.contains("203.0.113.10") && tcp.contains("443") && tcp.contains("hpw0"));
-    let udp = render_nft_killswitch_cli("203.0.113.10:51820", "tun1", true).expect("nft udp");
-    assert!(udp.contains("udp") && udp.contains("51820") && udp.contains("tun1"));
+    assert!(srv.contains("[Service]") && srv.contains("--serve") && srv.contains("EnvironmentFile=/etc/new_hpw/server.env") && srv.contains("HPW_PSK") && render_systemd_unit_cli("invalid").is_err());
+    let tcp = render_nft_killswitch_cli("203.0.113.10:443", "hpw0", false, false, false).expect("nft tcp");
+    assert!(tcp.contains("203.0.113.10") && tcp.contains("443") && tcp.contains("hpw0") && tcp.contains("10.0.0.0/8") && tcp.contains("dport 67"));
+    let udp = render_nft_killswitch_cli("203.0.113.10:51820", "tun1", true, true, true).expect("nft udp");
+    assert!(udp.contains("udp") && udp.contains("51820") && udp.contains("tun1") && !udp.contains("10.0.0.0/8") && !udp.contains("dport 67"));
     let check = render_resilience_check().expect("resilience check");
     for needle in ["[PASS] Dual-Clock", "[PASS] Signal Guard", "[PASS] Journal CRC32C", "[PASS] Resilience FSM"] {
         assert!(check.contains(needle), "missing '{needle}' in:\n{check}");

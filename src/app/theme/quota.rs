@@ -13,6 +13,10 @@ pub const MAX_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_THEME_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of assets permitted in a single theme bundle.
 pub const MAX_ASSETS_PER_THEME: usize = 32;
+/// Maximum number of user-installed themes allowed on disk.
+pub const MAX_INSTALLED_THEMES: usize = 32;
+/// Maximum combined disk footprint across all user-installed themes (32 MiB).
+pub const MAX_GLOBAL_THEME_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum ASCII length of a validated theme identifier.
 pub const MAX_THEME_ID_LEN: usize = 48;
 /// Maximum ASCII length of a validated flat asset filename.

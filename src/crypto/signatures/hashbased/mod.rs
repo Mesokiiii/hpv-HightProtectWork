@@ -2,7 +2,9 @@
 
 pub mod merkle;
 pub mod pq_sig;
+mod pq_sig_wire;
 pub mod wots;
+mod wots_sign;
 mod wots_x4;
 
 pub use merkle::{MerkleRoot, MerkleTree, MERKLE_HEIGHT, MERKLE_LEAVES};

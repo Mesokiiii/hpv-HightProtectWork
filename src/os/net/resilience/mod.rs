@@ -10,12 +10,16 @@ pub mod journal;
 mod journal_io;
 pub mod linux_events;
 pub mod linux_uplink;
+mod pid_probe;
 pub mod signals;
+mod signals_platform;
 pub mod win_events;
 pub mod win_route;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_journal;
 
 pub use clock::{
     current_boot_epoch_secs, read_dual_clock, ClockSample, SleepDetector, WakeEvent,

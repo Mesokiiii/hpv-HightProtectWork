@@ -92,7 +92,7 @@ fn seamless_switch_preserves_proxy_and_killswitch_without_drop() {
 fn failed_switch_rolls_back_and_keeps_previous_server_alive() {
     let dir = temp_dir("rollback");
     let store = ProfileStore::open(dir.join("profiles.wal")).expect("open store");
-    let mut ctrl = DaemonController::new_with_store(store, false); // data_dir=None => zero live OS APIs
+    let mut ctrl = DaemonController::new_with_store(store, true); // data_dir=None => dry-run in-memory only
     let pa = ctrl.import_uri(URI_A).expect("A");
     assert_ok(ctrl.handle(IpcCommand::Connect { profile_id: pa.id.clone(), tun_mode: false }));
     let before = ctrl.dashboard_snapshot();

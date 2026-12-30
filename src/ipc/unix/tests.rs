@@ -58,39 +58,35 @@ fn resolve_runtime_dir_follows_xdg_root_and_uid_fallbacks() {
 
 #[test]
 fn peer_policy_enforces_uid_dir_deleted_and_sibling_boundaries() {
-    let policy = UnixPeerPolicy::new(vec![1000, 0], vec![PathBuf::from("/opt/new_hpw")], true).unwrap();
-    let ok_peer = UnixPeerInfo {
-        pid: 4242, uid: 1000, gid: 1000, exe_path: Some(PathBuf::from("/opt/new_hpw/hpw-cli")),
-    };
+    let dir = std::env::temp_dir().join(format!("newhpw_uds_peer_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("hpw-cli");
+    std::fs::write(&exe, b"").unwrap();
+    let canon_dir = std::fs::canonicalize(&dir).unwrap();
+    let canon_exe = std::fs::canonicalize(&exe).unwrap();
+    let policy = UnixPeerPolicy::new(vec![1000, 0], vec![canon_dir.clone()], true).unwrap();
+    let ok_peer = UnixPeerInfo { pid: 4242, uid: 1000, gid: 1000, exe_path: Some(canon_exe.clone()) };
     assert_eq!(policy.verify_peer(&ok_peer), Ok(()));
-
-    let root_peer = UnixPeerInfo { uid: 0, ..ok_peer.clone() };
-    assert_eq!(policy.verify_peer(&root_peer), Ok(()));
-
-    let bad_uid = UnixPeerInfo { uid: 1001, ..ok_peer.clone() };
-    assert!(matches!(policy.verify_peer(&bad_uid), Err(IpcError::PeerRejected(_))));
-
-    let bad_pid = UnixPeerInfo { pid: 0, ..ok_peer.clone() };
-    assert!(matches!(policy.verify_peer(&bad_pid), Err(IpcError::PeerRejected(_))));
-
-    let deleted = UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw/hpw-cli (deleted)")), ..ok_peer.clone() };
-    assert!(matches!(policy.verify_peer(&deleted), Err(IpcError::PeerRejected(_))));
-
-    let sibling = UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw_evil/hpw-cli")), ..ok_peer.clone() };
-    assert!(matches!(policy.verify_peer(&sibling), Err(IpcError::PeerRejected(_))));
-
-    let trav = UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw/../tmp/hpw")), ..ok_peer.clone() };
-    assert!(matches!(policy.verify_peer(&trav), Err(IpcError::PeerRejected(_))));
-
-    let missing_exe = UnixPeerInfo { exe_path: None, ..ok_peer.clone() };
+    assert_eq!(policy.verify_peer(&UnixPeerInfo { uid: 0, ..ok_peer.clone() }), Ok(()));
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { uid: 1001, ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { pid: 0, ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    let del = PathBuf::from(format!("{} (deleted)", canon_exe.display()));
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { exe_path: Some(del), ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { exe_path: Some(dir.join("missing")), ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    assert!(matches!(UnixPeerPolicy::new(vec![1000], vec![dir.join("no_such_dir")], true), Err(IpcError::PeerRejected(_))));
+    let sib = PathBuf::from(format!("{}_evil/hpw-cli", canon_dir.display()));
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { exe_path: Some(sib), ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    let trav = canon_dir.join("../tmp/hpw");
+    assert!(matches!(policy.verify_peer(&UnixPeerInfo { exe_path: Some(trav), ..ok_peer.clone() }), Err(IpcError::PeerRejected(_))));
+    let missing_exe = UnixPeerInfo { exe_path: None, ..ok_peer };
     assert!(matches!(policy.verify_peer(&missing_exe), Err(IpcError::PeerRejected(_))));
-
     let uid_only = UnixPeerPolicy::new(vec![1000], vec![], false).unwrap();
     assert_eq!(uid_only.verify_peer(&missing_exe), Ok(()));
-
     let cfg = UnixIpcConfig::with_runtime_dir(Path::new("/run/new_hpw"), "unit-01", policy).unwrap();
     assert_eq!(cfg.socket_mode, DEFAULT_SOCKET_MODE);
     assert_eq!(cfg.socket_path, PathBuf::from("/run/new_hpw/newhpw-v1-unit-01.sock"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "linux")]

@@ -99,8 +99,8 @@ fn parse_path(val: String) -> Result<PathBuf, String> {
 }
 
 fn parse_deep_link(val: String) -> Result<String, String> {
-    if val.is_empty() || val.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err("option '--deep-link' cannot be empty or contain control characters".to_string());
+    if val.is_empty() || val.starts_with('-') || val.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err("option '--deep-link' cannot be empty, start with '-', or contain control characters".to_string());
     }
     Ok(val)
 }

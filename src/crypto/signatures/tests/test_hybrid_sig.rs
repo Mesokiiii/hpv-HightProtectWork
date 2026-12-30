@@ -109,3 +109,23 @@ fn hybrid_leaf_exhaustion_enforced() {
     assert_eq!(sk.remaining_leaves(), 0);
     assert_eq!(sk.sign(b"overflow"), Err(SigError::LeavesExhausted));
 }
+
+#[test]
+fn wots_leaf_reuse_rejected_across_sign_and_sign_with_leaf() {
+    let pq = PqHashSecret::keygen(&[0x31u8; 32]);
+    assert!(pq.sign(7, b"first").is_ok());
+    assert_eq!(pq.sign(7, b"second"), Err(SigError::LeafAlreadyUsed));
+
+    let sk = HybridSigningKey::from_seed(&[0x62u8; 32]);
+    let vk = sk.verifying_key();
+    let s2 = sk.sign_with_leaf(2, b"explicit-2").unwrap();
+    assert!(vk.verify(b"explicit-2", &s2));
+    assert_eq!(sk.sign_with_leaf(2, b"reuse-2"), Err(SigError::LeafAlreadyUsed));
+
+    let s0 = sk.sign(b"auto-0").unwrap();
+    let s1 = sk.sign(b"auto-1").unwrap();
+    let s3 = sk.sign(b"auto-skip-2").unwrap();
+    assert_eq!((s0.pq.leaf_idx, s1.pq.leaf_idx, s3.pq.leaf_idx), (0, 1, 3));
+    assert_eq!(sk.sign_with_leaf(0, b"reuse-0"), Err(SigError::LeafAlreadyUsed));
+    assert_eq!(sk.remaining_leaves(), 12);
+}

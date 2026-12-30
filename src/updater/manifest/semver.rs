@@ -62,6 +62,9 @@ fn parse_u16_digits(part: Option<&str>) -> Result<u16, UpdateError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(UpdateError::InvalidVersion("non-digit version component"));
     }
+    if s.len() > 1 && s.starts_with('0') {
+        return Err(UpdateError::InvalidVersion("leading zero in version component"));
+    }
     s.parse::<u16>()
         .map_err(|_| UpdateError::InvalidVersion("version component overflow"))
 }

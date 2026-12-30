@@ -65,10 +65,10 @@ impl AppSettings {
             ));
         }
         if self.custom_sub_ua.len() > MAX_UA_LEN
-            || self.custom_sub_ua.bytes().any(|b| b < 0x20 || b == 0x7F)
+            || self.custom_sub_ua.bytes().any(|b| b < 0x20 || b >= 0x7F)
         {
             return Err(StorageError::InvalidFormat(
-                "custom_sub_ua invalid length or control character",
+                "custom_sub_ua invalid length or non-ASCII/control character",
             ));
         }
         Ok(())

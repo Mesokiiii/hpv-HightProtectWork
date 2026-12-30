@@ -5,10 +5,16 @@ use serde::{Deserialize, Serialize};
 #[path = "settings_v2_map.rs"]
 mod settings_v2_map;
 
+use crate::commands::ping_probe::validate_probe_url;
+
 const DEFAULT_DNS: &str = "https://1.1.1.1/dns-query\nhttps://dns.google/dns-query";
 const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 const DEFAULT_UA: &str = "Happ/4.8.11";
-const ALLOWED_LOG_LEVELS: &[&str] = &["none", "error", "warning", "info", "debug"];
+pub const ALLOWED_LOG_LEVELS: &[&str] = &["none", "error", "warning", "info", "debug"];
+
+const fn default_true() -> bool {
+    true
+}
 
 /// Full desktop UI & core settings payload persisted in `ui_settings.json` + `profiles.wal`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +30,8 @@ pub struct UiSettingsDto {
     pub language: String,
     pub auto_update: bool,
     pub expert: bool,
+    #[serde(default = "default_true")]
+    pub show_ru_bypass_toggle: bool,
     pub socks_port: u16,
     pub http_port: u16,
     pub allow_lan: bool,
@@ -56,23 +64,41 @@ impl Default for UiSettingsDto {
         Self {
             mode: "proxy".into(), kill_switch: false, connect_on_launch: false, autostart: false,
             tray_on_close: true, auto_reconnect: true, sub_themes: true, language: "ru".into(),
-            auto_update: false, expert: false, socks_port: 10808, http_port: 10809,
-            allow_lan: false, ipv6: false, dns: DEFAULT_DNS.into(), dns_mode: "ipv4".into(),
-            mtu: 1500, routing_preset: "ru-direct".into(), lan_direct: true,
-            provider_routing: true, dpi: true, frag_packets: "tlshello".into(),
-            frag_length: "100-200".into(), frag_interval: "10-20".into(), noise: false,
-            balancer: "leastPing".into(), probe_url: DEFAULT_PROBE_URL.into(), probe_interval: 60,
-            rekey: 65_536, mux: false, mux_concurrency: 8, log_level: "warning".into(),
+            auto_update: false, expert: false, show_ru_bypass_toggle: true,
+            socks_port: 10808, http_port: 10809, allow_lan: false, ipv6: false,
+            dns: DEFAULT_DNS.into(), dns_mode: "ipv4".into(), mtu: 1500,
+            routing_preset: "ru-direct".into(), lan_direct: true, provider_routing: true,
+            dpi: true, frag_packets: "tlshello".into(), frag_length: "100-200".into(),
+            frag_interval: "10-20".into(), noise: false, balancer: "leastPing".into(),
+            probe_url: DEFAULT_PROBE_URL.into(), probe_interval: 60, rekey: 65_536,
+            mux: false, mux_concurrency: 8, log_level: "warning".into(),
             user_agent: DEFAULT_UA.into(), theme: "system".into(), accent: "goldapple".into(),
         }
     }
 }
 
 impl UiSettingsDto {
-    /// Validates ports, MTU, PQ rekey interval, probe interval, mux, log level, UA, and V2 rules.
+    /// Normalizes supported language tags (`"zh"`/`"zh-cn"` -> `"zh-CN"`, `"ru"`, `"en"`).
+    pub fn normalize_language(&mut self) -> Result<(), String> {
+        let low = self.language.trim().to_ascii_lowercase();
+        let canonical = match low.as_str() {
+            "ru" => "ru",
+            "en" => "en",
+            "zh" | "zh-cn" => "zh-CN",
+            _ => return Err("language must be 'ru', 'en', or 'zh-CN'".into()),
+        };
+        self.language = canonical.to_owned();
+        Ok(())
+    }
+
+    /// Validates ports, MTU, PQ rekey, probe URL/interval, language, mux, log level, UA, and V2.
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.mode.as_str(), "proxy" | "tun") {
             return Err("mode must be 'proxy' or 'tun'".into());
+        }
+        let low_lang = self.language.trim().to_ascii_lowercase();
+        if !matches!(low_lang.as_str(), "ru" | "en" | "zh" | "zh-cn") {
+            return Err("language must be 'ru', 'en', or 'zh-CN'".into());
         }
         if self.socks_port == 0 || self.http_port == 0 {
             return Err("SOCKS5 and HTTP ports must be in 1..=65535".into());
@@ -86,6 +112,7 @@ impl UiSettingsDto {
         if !(1024..=1_048_576).contains(&self.rekey) {
             return Err("PQ rekey packet threshold must be in 1024..=1048576".into());
         }
+        validate_probe_url(&self.probe_url)?;
         if !(10..=3600).contains(&self.probe_interval) {
             return Err("probeInterval must be in 10..=3600 seconds".into());
         }
@@ -112,7 +139,7 @@ pub struct RouteRuleDto {
     pub action: String,
 }
 
-/// Parallel TCP latency probe result for a single profile endpoint.
+/// Parallel latency probe result for a single profile endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PingResultDto { pub id: String, pub rtt_ms: Option<u32> }

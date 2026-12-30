@@ -1,290 +1,220 @@
-import { $, clear, el, svgIcon } from './dom.js';
-import { BAL_LABEL, getActiveSub, getKillSwitchMeta, isExportBlocked, state } from './state.js';
+import { $, clear, el, svgIcon, t } from './dom.js';
+import { balLabel, getActiveSub, getKillSwitchMeta, isExportBlocked, state } from './state.js';
 
 export const ACCENTS = [
-  ['goldapple', 'Золотое Яблоко'],
-  ['lavender', 'Лаванда'],
-  ['sky', 'Небо'],
-  ['lime', 'Лайм'],
-  ['coral', 'Коралл'],
-  ['graphite', 'Графит'],
+  ['goldapple', 'accent.goldapple'],
+  ['lavender', 'accent.lavender'],
+  ['sky', 'accent.sky'],
+  ['lime', 'accent.lime'],
+  ['coral', 'accent.coral'],
+  ['graphite', 'accent.graphite'],
 ];
 
-const THEME_OPTIONS = [
-  ['system', 'Системная'],
-  ['dark', 'Тёмная'],
-  ['light', 'Светлая'],
-];
+function getBasicSections() {
+  return [
+    {
+      id: 'conn',
+      title: t('set.sec.conn'),
+      items: [
+        {
+          type: 'seg',
+          key: 'mode',
+          title: t('sidebar.mode'),
+          desc: t('set.modeDesc'),
+          options: [
+            ['proxy', t('mode.proxyFull')],
+            ['tun', t('mode.tunOpt')],
+          ],
+        },
+        { type: 'toggle', key: 'killSwitch', title: t('sidebar.killSwitch'), desc: t('set.ksDesc') },
+        {
+          type: 'toggle',
+          id: 'setShowRuBypass',
+          key: 'showRuBypassToggle',
+          title: t('set.showRuBypass'),
+          desc: t('set.showRuBypassDesc'),
+        },
+        { type: 'toggle', key: 'connectOnLaunch', title: t('set.connectOnLaunch') },
+        { type: 'toggle', key: 'autostart', title: t('set.autostart') },
+        { type: 'toggle', key: 'trayOnClose', title: t('set.trayOnClose') },
+        { type: 'toggle', key: 'autoReconnect', title: t('set.autoReconnect') },
+      ],
+    },
+    {
+      id: 'look',
+      title: t('set.sec.look'),
+      items: [
+        { type: 'theme' },
+        { type: 'accent' },
+        {
+          type: 'seg',
+          key: 'language',
+          title: t('set.language'),
+          options: [
+            ['ru', 'Русский'],
+            ['en', 'English'],
+            ['zh-CN', '简体中文'],
+          ],
+        },
+        { type: 'toggle', key: 'subThemes', title: t('set.subThemes'), desc: t('set.subThemesDesc') },
+        { type: 'themes' },
+      ],
+    },
+    {
+      id: 'upd',
+      title: t('set.sec.upd'),
+      items: [
+        { type: 'update' },
+        { type: 'toggle', key: 'autoUpdate', title: t('set.autoUpdate') },
+      ],
+    },
+    {
+      id: 'privacy',
+      title: t('set.sec.privacy'),
+      items: [
+        { type: 'note', text: t('set.privacyNote') },
+        {
+          type: 'action',
+          title: t('set.clearData'),
+          desc: t('set.clearDataDesc'),
+          label: t('set.clearDataBtn'),
+          danger: true,
+          act: 'clearData',
+        },
+      ],
+    },
+  ];
+}
 
-const RULE_KINDS = [
-  ['domain', 'Домен'],
-  ['ip', 'IP'],
-  ['app', 'Приложение'],
-];
-
-const RULE_ACTIONS = [
-  ['vpn', 'VPN'],
-  ['direct', 'Напрямую'],
-  ['block', 'Блок'],
-];
-
-const SETTINGS_BASIC = [
-  {
-    id: 'conn',
-    title: 'Подключение',
-    items: [
-      {
-        type: 'seg',
-        key: 'mode',
-        title: 'Режим',
-        desc: 'TUN направляет через VPN весь трафик. Прокси — только программы, которые умеют с ним работать',
-        options: [
-          ['proxy', 'Системный прокси'],
-          ['tun', 'TUN (весь трафик)'],
-        ],
-      },
-      {
-        type: 'toggle',
-        key: 'killSwitch',
-        title: 'Kill Switch',
-        desc: 'Блокировать интернет, если VPN оборвался',
-      },
-      { type: 'toggle', key: 'connectOnLaunch', title: 'Подключаться при запуске приложения' },
-      { type: 'toggle', key: 'autostart', title: 'Запускать вместе с системой' },
-      { type: 'toggle', key: 'trayOnClose', title: 'Сворачивать в трей при закрытии окна' },
-      { type: 'toggle', key: 'autoReconnect', title: 'Переподключаться после сна и смены сети' },
-    ],
-  },
-  {
-    id: 'look',
-    title: 'Внешний вид',
-    items: [
-      { type: 'theme' },
-      { type: 'accent' },
-      {
-        type: 'seg',
-        key: 'language',
-        title: 'Язык',
-        options: [
-          ['ru', 'Русский'],
-          ['en', 'English'],
-        ],
-      },
-      {
-        type: 'toggle',
-        key: 'subThemes',
-        title: 'Темы от подписок',
-        desc: 'Провайдер может прислать своё оформление. Оно работает в песочнице',
-      },
-      { type: 'themes' },
-    ],
-  },
-  {
-    id: 'upd',
-    title: 'Обновления',
-    items: [
-      { type: 'update' },
-      { type: 'toggle', key: 'autoUpdate', title: 'Проверять обновления автоматически' },
-    ],
-  },
-  {
-    id: 'privacy',
-    title: 'Конфиденциальность',
-    items: [
-      {
-        type: 'note',
-        text: 'Телеметрии нет. Приложение не собирает и никуда не отправляет данные об использовании',
-      },
-      {
-        type: 'action',
-        title: 'Очистить все данные',
-        desc: 'Подписки, серверы и кэш',
-        label: 'Очистить…',
-        danger: true,
-        act: 'clearData',
-      },
-    ],
-  },
-];
-
-const SETTINGS_EXPERT = [
-  {
-    id: 'net',
-    title: 'Сеть',
-    items: [
-      { type: 'number', key: 'socksPort', title: 'Порт SOCKS5', min: 1, max: 65535 },
-      { type: 'number', key: 'httpPort', title: 'Порт HTTP', min: 1, max: 65535 },
-      {
-        type: 'toggle',
-        key: 'allowLan',
-        title: 'Подключения из локальной сети',
-        desc: 'Другие устройства в сети смогут пользоваться этим VPN',
-        warnOn:
-          'Любое устройство в вашей Wi-Fi сети сможет выходить в интернет через ваш VPN. Включайте только дома или в доверенной сети',
-      },
-      { type: 'toggle', key: 'ipv6', title: 'IPv6 через VPN' },
-      { type: 'textarea', key: 'dns', title: 'DNS-серверы (DoH)', desc: 'По одному адресу на строку' },
-      {
-        type: 'seg',
-        key: 'dnsMode',
-        title: 'Тип DNS-запросов',
-        options: [
-          ['ipv4', 'IPv4'],
-          ['ipv6', 'IPv6'],
-          ['both', 'Оба'],
-        ],
-      },
-      { type: 'number', key: 'mtu', title: 'MTU для TUN', min: 1280, max: 9000 },
-    ],
-  },
-  {
-    id: 'route',
-    title: 'Маршрутизация',
-    items: [
-      {
-        type: 'seg',
-        key: 'routingPreset',
-        title: 'Пресет',
-        wide: true,
-        options: [
-          ['all', 'Всё через VPN'],
-          ['ru-direct', 'Российские сайты напрямую'],
-          ['blocked', 'Только заблокированное'],
-        ],
-      },
-      { type: 'rules' },
-      { type: 'toggle', key: 'lanDirect', title: 'Локальная сеть напрямую' },
-      {
-        type: 'toggle',
-        key: 'providerRouting',
-        title: 'Правила от провайдера',
-        desc: 'Если подписка прислала свои правила маршрутизации',
-      },
-    ],
-  },
-  {
-    id: 'dpi',
-    title: 'Обход блокировок',
-    items: [
-      {
-        type: 'toggle',
-        key: 'dpi',
-        title: 'Обход DPI',
-        desc: 'Помогает, если провайдер интернета режет VPN-трафик',
-      },
-      {
-        type: 'text',
-        key: 'fragPackets',
-        title: 'Фрагментация TLS: пакеты',
-        dependsOn: 'dpi',
-        placeholder: 'tlshello',
-        mono: true,
-      },
-      {
-        type: 'text',
-        key: 'fragLength',
-        title: 'Длина фрагмента',
-        dependsOn: 'dpi',
-        placeholder: '100-200',
-        mono: true,
-      },
-      {
-        type: 'text',
-        key: 'fragInterval',
-        title: 'Интервал, мс',
-        dependsOn: 'dpi',
-        placeholder: '10-20',
-        mono: true,
-      },
-      { type: 'toggle', key: 'noise', title: 'Noise-пакеты', dependsOn: 'dpi' },
-    ],
-  },
-  {
-    id: 'bal',
-    title: 'Балансировщик',
-    desc: 'для серверов «Авто»',
-    items: [
-      { type: 'select', key: 'balancer', title: 'Стратегия', options: Object.entries(BAL_LABEL) },
-      { type: 'text', key: 'probeUrl', title: 'URL проверки', mono: true },
-      { type: 'number', key: 'probeInterval', title: 'Интервал проверки, с', min: 10, max: 3600 },
-    ],
-  },
-  {
-    id: 'crypto',
-    title: 'Шифрование',
-    items: [
-      { type: 'pq' },
-      { type: 'number', key: 'rekey', title: 'Смена ключа каждые N пакетов', min: 1024, max: 1048576 },
-      { type: 'toggle', key: 'mux', title: 'Мультиплексирование (mux)' },
-      { type: 'number', key: 'muxConcurrency', title: 'Соединений в mux', min: 1, max: 128, dependsOn: 'mux' },
-    ],
-  },
-  {
-    id: 'core',
-    title: 'Ядро и диагностика',
-    items: [
-      {
-        type: 'select',
-        key: 'logLevel',
-        title: 'Уровень логов',
-        options: [
-          ['none', 'Нет'],
-          ['error', 'Ошибки'],
-          ['warning', 'Предупреждения'],
-          ['info', 'Инфо'],
-          ['debug', 'Отладка'],
-        ],
-      },
-      {
-        type: 'buttons',
-        title: 'Логи',
-        desc: 'Журнал работы приложения',
-        buttons: [
-          ['openLogs', 'Открыть папку'],
-          ['viewLogs', 'Просмотреть'],
-          ['copyLogs', 'Скопировать'],
-        ],
-      },
-      {
-        type: 'action',
-        title: 'Отчёт для поддержки',
-        desc: 'Скопировать диагностику без секретов и ключей',
-        label: 'Скопировать',
-        act: 'copyDiagnostic',
-      },
-      {
-        type: 'action',
-        title: 'Экспорт конфига сервера',
-        desc: 'JSON выбранного сервера',
-        label: 'Экспорт',
-        act: 'exportConfig',
-      },
-      {
-        type: 'action',
-        title: 'Починить сеть',
-        desc: 'Сбросить зависший прокси, DNS и маршруты',
-        label: 'Починить',
-        act: 'repairNet',
-      },
-      {
-        type: 'action',
-        title: 'Проверка устойчивости',
-        desc: 'Сон, смена сети, журнал',
-        label: 'Запустить',
-        act: 'stressTest',
-      },
-      { type: 'text', key: 'userAgent', title: 'User-Agent для подписок', mono: true },
-      {
-        type: 'action',
-        title: 'Сбросить все настройки',
-        desc: 'Подписки останутся',
-        label: 'Сбросить…',
-        danger: true,
-        act: 'resetSettings',
-      },
-    ],
-  },
-];
+function getExpertSections() {
+  return [
+    {
+      id: 'net',
+      title: t('set.sec.net'),
+      items: [
+        { type: 'number', key: 'socksPort', title: t('set.socksPort'), min: 1, max: 65535 },
+        { type: 'number', key: 'httpPort', title: t('set.httpPort'), min: 1, max: 65535 },
+        {
+          type: 'toggle',
+          key: 'allowLan',
+          title: t('set.allowLan'),
+          desc: t('set.allowLanDesc'),
+          warnOn: t('set.allowLanWarn'),
+        },
+        { type: 'toggle', key: 'ipv6', title: t('set.ipv6') },
+        { type: 'textarea', key: 'dns', title: t('set.dns'), desc: t('set.dnsDesc') },
+        {
+          type: 'seg',
+          key: 'dnsMode',
+          title: t('set.dnsMode'),
+          options: [
+            ['ipv4', 'IPv4'],
+            ['ipv6', 'IPv6'],
+            ['both', t('set.dnsBoth')],
+          ],
+        },
+        { type: 'number', key: 'mtu', title: t('set.mtu'), min: 1280, max: 9000 },
+      ],
+    },
+    {
+      id: 'route',
+      title: t('set.sec.route'),
+      items: [
+        {
+          type: 'seg',
+          key: 'routingPreset',
+          title: t('set.preset'),
+          wide: true,
+          options: [
+            ['all', t('preset.all')],
+            ['ru-direct', t('preset.ruDirectFull')],
+            ['blocked', t('preset.blocked')],
+          ],
+        },
+        { type: 'rules' },
+        { type: 'toggle', key: 'lanDirect', title: t('set.lanDirect') },
+        { type: 'toggle', key: 'providerRouting', title: t('set.providerRouting'), desc: t('set.providerRoutingDesc') },
+      ],
+    },
+    {
+      id: 'dpi',
+      title: t('set.sec.dpi'),
+      items: [
+        { type: 'toggle', key: 'dpi', title: t('set.dpi'), desc: t('set.dpiDesc') },
+        { type: 'text', key: 'fragPackets', title: t('set.fragPackets'), dependsOn: 'dpi', placeholder: 'tlshello', mono: true },
+        { type: 'text', key: 'fragLength', title: t('set.fragLength'), dependsOn: 'dpi', placeholder: '100-200', mono: true },
+        { type: 'text', key: 'fragInterval', title: t('set.fragInterval'), dependsOn: 'dpi', placeholder: '10-20', mono: true },
+        { type: 'toggle', key: 'noise', title: t('set.noise'), dependsOn: 'dpi' },
+      ],
+    },
+    {
+      id: 'bal',
+      title: t('set.sec.bal'),
+      desc: t('set.sec.balDesc'),
+      items: [
+        {
+          type: 'select',
+          key: 'balancer',
+          title: t('set.balancerStrategy'),
+          options: ['leastPing', 'leastLoad', 'roundRobin', 'random'].map((k) => [k, balLabel(k)]),
+        },
+        { type: 'text', key: 'probeUrl', title: t('set.probeUrl'), mono: true },
+        { type: 'number', key: 'probeInterval', title: t('set.probeInterval'), min: 10, max: 3600 },
+      ],
+    },
+    {
+      id: 'crypto',
+      title: t('set.sec.crypto'),
+      items: [
+        { type: 'pq' },
+        { type: 'number', key: 'rekey', title: t('set.rekey'), min: 1024, max: 1048576 },
+        { type: 'toggle', key: 'mux', title: t('set.mux') },
+        { type: 'number', key: 'muxConcurrency', title: t('set.muxConcurrency'), min: 1, max: 128, dependsOn: 'mux' },
+      ],
+    },
+    {
+      id: 'core',
+      title: t('set.sec.core'),
+      items: [
+        {
+          type: 'select',
+          key: 'logLevel',
+          title: t('set.logLevel'),
+          options: [
+            ['none', t('set.logNone')],
+            ['error', t('set.logError')],
+            ['warning', t('set.logWarn')],
+            ['info', t('set.logInfo')],
+            ['debug', t('set.logDebug')],
+          ],
+        },
+        {
+          type: 'buttons',
+          title: t('set.logs'),
+          desc: t('set.logsDesc'),
+          buttons: [
+            ['openLogs', t('set.logsOpen')],
+            ['viewLogs', t('set.logsView')],
+            ['copyLogs', t('set.logsCopy')],
+          ],
+        },
+        { type: 'action', title: t('set.diag'), desc: t('set.diagDesc'), label: t('common.copy'), act: 'copyDiagnostic' },
+        { type: 'action', title: t('set.exportCfg'), desc: t('set.exportCfgDesc'), label: t('set.exportCfgBtn'), act: 'exportConfig' },
+        { type: 'action', title: t('set.repairNet'), desc: t('set.repairNetDesc'), label: t('set.repairNetBtn'), act: 'repairNet' },
+        { type: 'action', title: t('set.stressTest'), desc: t('set.stressTestDesc'), label: t('set.stressTestBtn'), act: 'stressTest' },
+        { type: 'text', key: 'userAgent', title: t('set.userAgent'), mono: true },
+        {
+          type: 'action',
+          title: t('set.resetSettings'),
+          desc: t('set.resetSettingsDesc'),
+          label: t('set.resetSettingsBtn'),
+          danger: true,
+          act: 'resetSettings',
+        },
+      ],
+    },
+  ];
+}
 
 function buildInfo(title, desc) {
   return el(
@@ -295,9 +225,10 @@ function buildInfo(title, desc) {
   );
 }
 
-function buildSwitch(key, on, disabled, label) {
+function buildSwitch(key, on, disabled, label, id = null) {
   return el('button', {
     type: 'button',
+    id: id || null,
     class: `switch${on ? ' on' : ''}`,
     dataset: { key },
     role: 'switch',
@@ -308,9 +239,7 @@ function buildSwitch(key, on, disabled, label) {
 }
 
 function buildSelect(options, current, attrs) {
-  const opts = options.map(([val, lbl]) =>
-    el('option', { value: val, selected: current === val }, lbl)
-  );
+  const opts = options.map(([val, lbl]) => el('option', { value: val, selected: current === val }, lbl));
   const select = el('select', attrs, opts);
   if (current !== undefined && current !== null) select.value = String(current);
   return select;
@@ -323,7 +252,12 @@ function segCountClass(n) {
 }
 
 function buildThemeRow(themePref) {
-  const btns = THEME_OPTIONS.map(([opt, label]) => {
+  const opts = [
+    ['system', t('theme.system')],
+    ['dark', t('theme.dark')],
+    ['light', t('theme.light')],
+  ];
+  const btns = opts.map(([opt, label]) => {
     const active = opt === themePref;
     return el(
       'button',
@@ -340,14 +274,15 @@ function buildThemeRow(themePref) {
   return el(
     'div',
     { class: 'setting-row' },
-    buildInfo('Тема'),
-    el('div', { class: 'segmented seg-3', id: 'themeGroup', role: 'radiogroup', 'aria-label': 'Тема' }, btns)
+    buildInfo(t('set.theme')),
+    el('div', { class: 'segmented seg-3', id: 'themeGroup', role: 'radiogroup', 'aria-label': t('set.theme') }, btns)
   );
 }
 
 function buildAccentRow(accentPref) {
-  const swatches = ACCENTS.map(([key, label]) => {
+  const swatches = ACCENTS.map(([key, labelKey]) => {
     const active = key === accentPref;
+    const label = t(labelKey);
     return el('button', {
       type: 'button',
       class: `swatch${active ? ' active' : ''}`,
@@ -361,8 +296,8 @@ function buildAccentRow(accentPref) {
   return el(
     'div',
     { class: 'setting-row' },
-    buildInfo('Цвет акцента'),
-    el('div', { class: 'accent-picker', id: 'accentPicker', role: 'radiogroup', 'aria-label': 'Цвет акцента' }, swatches)
+    buildInfo(t('set.accent')),
+    el('div', { class: 'accent-picker', id: 'accentPicker', role: 'radiogroup', 'aria-label': t('set.accent') }, swatches)
   );
 }
 
@@ -370,24 +305,22 @@ function buildInstalledThemes() {
   const S = state.settings;
   const themes = Array.isArray(state.themes) ? state.themes : [];
   if (!themes.length) {
-    return [el('div', { class: 'setting-row' }, el('span', { class: 'setting-desc' }, 'Установленных тем нет'))];
+    return [el('div', { class: 'setting-row' }, el('span', { class: 'setting-desc' }, t('set.noThemes')))];
   }
 
-  return themes.map((t) => {
-    const isActive = t.id === state.activeTheme;
-    const isDefault = t.id === 'default';
+  return themes.map((item) => {
+    const isActive = item.id === state.activeTheme;
+    const isDefault = item.id === 'default';
     const paused = !S.subThemes && !isDefault;
     const desc = isActive
-      ? 'Активная тема оформления'
-      : t.builtin
-        ? 'Встроенная тема (песочница)'
-        : 'Тема от подписки (песочница)';
+      ? t('set.themeActiveDesc')
+      : item.builtin
+        ? t('set.themeBuiltinDesc')
+        : t('set.themeSubDesc');
 
     const btns = [];
     if (isActive) {
-      btns.push(
-        el('button', { type: 'button', class: 'btn-ghost set-btn', disabled: true }, 'Активна')
-      );
+      btns.push(el('button', { type: 'button', class: 'btn-ghost set-btn', disabled: true }, t('common.active')));
     } else {
       btns.push(
         el(
@@ -396,22 +329,22 @@ function buildInstalledThemes() {
             type: 'button',
             class: 'btn-outline set-btn',
             disabled: paused,
-            dataset: { act: 'applyTheme', id: t.id },
+            dataset: { act: 'applyTheme', id: item.id },
           },
-          'Применить'
+          t('common.apply')
         )
       );
     }
-    if (!t.builtin) {
+    if (!item.builtin) {
       btns.push(
         el(
           'button',
           {
             type: 'button',
             class: 'btn-ghost set-btn danger',
-            dataset: { act: 'removeTheme', id: t.id },
+            dataset: { act: 'removeTheme', id: item.id },
           },
-          'Удалить'
+          t('common.delete')
         )
       );
     }
@@ -419,23 +352,23 @@ function buildInstalledThemes() {
     return el(
       'div',
       { class: `setting-row${paused ? ' is-disabled' : ''}` },
-      buildInfo(t.name || t.id, desc),
+      buildInfo(item.name || item.id, desc),
       el('div', { class: 'set-btns' }, btns)
     );
   });
 }
 
 function pqVerificationSummary(pq) {
-  if (!pq) return 'Двойная подпись Ed25519 + WOTS+/Merkle';
+  if (!pq) return t('set.updatePqDefault');
   if (pq.verified) {
     const parts = [];
     if (pq.ed25519_ok) parts.push('Ed25519 ✓');
     if (pq.pq_sig_ok) parts.push('WOTS+/Merkle ✓');
     if (pq.sha3_512_ok) parts.push('SHA3-512 ✓');
     if (pq.blake3_ok) parts.push('BLAKE3 ✓');
-    return parts.length ? `Подпись PQ проверена: ${parts.join(' · ')}` : 'Подпись Ed25519 + WOTS+/Merkle проверена ✓';
+    return parts.length ? t('set.updatePqVerified', { parts: parts.join(' · ') }) : t('set.updateVerified');
   }
-  return pq.status_message || 'Подпись Ed25519 + WOTS+/Merkle';
+  return pq.status_message || t('set.updatePqDefault');
 }
 
 function buildUpdateItems() {
@@ -443,9 +376,7 @@ function buildUpdateItems() {
   const nodes = [];
 
   if (pq.update_available && pq.latest_version) {
-    const bannerDesc = pq.verified
-      ? 'Подпись Ed25519 + WOTS+/Merkle проверена ✓'
-      : pq.status_message || 'Доступен подписанный манифест';
+    const bannerDesc = pq.verified ? t('set.updateVerified') : pq.status_message || t('set.updateManifest');
     nodes.push(
       el(
         'div',
@@ -453,7 +384,7 @@ function buildUpdateItems() {
         el(
           'div',
           { class: 'setting-info' },
-          el('span', { class: 'setting-title' }, `Доступна версия ${pq.latest_version}`),
+          el('span', { class: 'setting-title' }, t('set.updateAvail', { ver: pq.latest_version })),
           el('span', { class: 'setting-desc ok-text' }, bannerDesc)
         ),
         el(
@@ -467,13 +398,9 @@ function buildUpdateItems() {
               disabled: Boolean(state.applyingUpdate),
               dataset: { act: 'applyUpdate' },
             },
-            state.applyingUpdate ? 'Установка…' : 'Установить обновление'
+            state.applyingUpdate ? t('set.updateApplying') : t('set.updateApply')
           ),
-          el(
-            'button',
-            { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'inspectUpdate' } },
-            'Подробнее'
-          )
+          el('button', { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'inspectUpdate' } }, t('set.updateDetails'))
         )
       )
     );
@@ -483,12 +410,8 @@ function buildUpdateItems() {
     el(
       'div',
       { class: 'setting-row' },
-      buildInfo(`Версия ${pq.current_version || '0.2.1'}`, pqVerificationSummary(pq)),
-      el(
-        'button',
-        { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'checkUpdate' } },
-        'Проверить сейчас'
-      )
+      buildInfo(t('set.updateVersion', { ver: pq.current_version || '0.3.0' }), pqVerificationSummary(pq)),
+      el('button', { type: 'button', class: 'btn-outline set-btn', dataset: { act: 'checkUpdate' } }, t('set.updateCheckNow'))
     )
   );
   return nodes;
@@ -496,6 +419,16 @@ function buildUpdateItems() {
 
 function buildRulesItem(locked) {
   const rules = Array.isArray(state.rules) ? state.rules : [];
+  const kinds = [
+    ['domain', t('set.ruleKind.domain')],
+    ['ip', t('set.ruleKind.ip')],
+    ['app', t('set.ruleKind.app')],
+  ];
+  const actions = [
+    ['vpn', t('set.ruleAct.vpn')],
+    ['direct', t('set.ruleAct.direct')],
+    ['block', t('set.ruleAct.block')],
+  ];
   const rows = rules.map((r, i) =>
     el(
       'div',
@@ -506,19 +439,19 @@ function buildRulesItem(locked) {
         value: r.matchExpr ?? r.match ?? '',
         placeholder: 'example.com',
         spellcheck: 'false',
-        'aria-label': 'Домен, IP или приложение',
+        'aria-label': t('set.rulesMatchAria'),
         disabled: locked,
         dataset: { rule: String(i), field: 'matchExpr' },
       }),
-      buildSelect(RULE_KINDS, r.kind ?? r.type ?? 'domain', {
+      buildSelect(kinds, r.kind ?? r.type ?? 'domain', {
         class: 'set-input set-select',
-        'aria-label': 'Тип',
+        'aria-label': t('set.rulesTypeAria'),
         disabled: locked,
         dataset: { rule: String(i), field: 'kind' },
       }),
-      buildSelect(RULE_ACTIONS, r.action ?? 'direct', {
+      buildSelect(actions, r.action ?? 'direct', {
         class: 'set-input set-select',
-        'aria-label': 'Куда',
+        'aria-label': t('set.rulesActionAria'),
         disabled: locked,
         dataset: { rule: String(i), field: 'action' },
       }),
@@ -527,8 +460,8 @@ function buildRulesItem(locked) {
         {
           type: 'button',
           class: 'icon-btn danger',
-          title: 'Удалить правило',
-          'aria-label': 'Удалить правило',
+          title: t('set.rulesDelete'),
+          'aria-label': t('set.rulesDelete'),
           disabled: locked,
           dataset: { act: 'removeRule', id: String(i) },
         },
@@ -540,25 +473,12 @@ function buildRulesItem(locked) {
   return el(
     'div',
     { class: `setting-row setting-row--stack${locked ? ' is-disabled' : ''}` },
-    buildInfo('Свои правила', 'Проверяются сверху вниз, срабатывает первое подходящее'),
-    el(
-      'div',
-      { class: 'rules' },
-      rows.length ? rows : el('span', { class: 'setting-desc' }, 'Правил пока нет')
-    ),
+    buildInfo(t('set.rulesTitle'), t('set.rulesDesc')),
+    el('div', { class: 'rules' }, rows.length ? rows : el('span', { class: 'setting-desc' }, t('set.rulesEmpty'))),
     el(
       'div',
       { class: 'set-btns' },
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn-outline set-btn',
-          disabled: locked,
-          dataset: { act: 'addRule' },
-        },
-        'Добавить правило'
-      )
+      el('button', { type: 'button', class: 'btn-outline set-btn', disabled: locked, dataset: { act: 'addRule' } }, t('set.rulesAdd'))
     )
   );
 }
@@ -570,35 +490,18 @@ function buildItemNodes(it, locked, opts) {
 
   switch (it.type) {
     case 'toggle': {
-      let control = buildSwitch(it.key, S[it.key], dis, it.title);
+      let control = buildSwitch(it.key, S[it.key], dis, it.title, it.id || null);
       if (it.key === 'killSwitch') {
         const ks = getKillSwitchMeta();
         control = el(
           'div',
           { class: 'setting-control' },
-          el(
-            'span',
-            {
-              class: `ks-status ks-status--${ks.tone}`,
-              id: 'settingsKillSwitchStatus',
-              'aria-live': 'polite',
-            },
-            ks.label
-          ),
+          el('span', { class: `ks-status ks-status--${ks.tone}`, id: 'settingsKillSwitchStatus', 'aria-live': 'polite' }, ks.label),
           control
         );
       }
-      const nodes = [
-        el(
-          'div',
-          { class: `setting-row is-toggle${disCls}` },
-          buildInfo(it.title, it.desc),
-          control
-        ),
-      ];
-      if (it.warnOn && S[it.key]) {
-        nodes.push(el('div', { class: 'setting-warn' }, it.warnOn));
-      }
+      const nodes = [el('div', { class: `setting-row is-toggle${disCls}` }, buildInfo(it.title, it.desc), control)];
+      if (it.warnOn && S[it.key]) nodes.push(el('div', { class: 'setting-warn' }, it.warnOn));
       return nodes;
     }
 
@@ -702,24 +605,13 @@ function buildItemNodes(it, locked, opts) {
       ];
 
     case 'action':
-      if (it.act === 'exportConfig' && isExportBlocked(getActiveSub())) {
-        return [];
-      }
+      if (it.act === 'exportConfig' && isExportBlocked(getActiveSub())) return [];
       return [
         el(
           'div',
           { class: `setting-row${disCls}` },
           buildInfo(it.title, it.desc),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: `btn-outline set-btn${it.danger ? ' danger' : ''}`,
-              disabled: dis,
-              dataset: { act: it.act },
-            },
-            it.label
-          )
+          el('button', { type: 'button', class: `btn-outline set-btn${it.danger ? ' danger' : ''}`, disabled: dis, dataset: { act: it.act } }, it.label)
         ),
       ];
 
@@ -729,22 +621,7 @@ function buildItemNodes(it, locked, opts) {
           'div',
           { class: `setting-row${disCls}` },
           buildInfo(it.title, it.desc),
-          el(
-            'div',
-            { class: 'set-btns' },
-            it.buttons.map(([act, label]) =>
-              el(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn-outline set-btn',
-                  disabled: dis,
-                  dataset: { act },
-                },
-                label
-              )
-            )
-          )
+          el('div', { class: 'set-btns' }, it.buttons.map(([act, label]) => el('button', { type: 'button', class: 'btn-outline set-btn', disabled: dis, dataset: { act } }, label)))
         ),
       ];
 
@@ -771,10 +648,10 @@ function buildItemNodes(it, locked, opts) {
           el(
             'div',
             { class: 'setting-info' },
-            el('span', { class: 'setting-title' }, 'Постквантовая защита'),
+            el('span', { class: 'setting-title' }, t('set.pqTitle')),
             el('span', { class: 'setting-desc mono' }, state.cipherSuite || 'ML-KEM-1024 + X25519 + Dual-AEAD')
           ),
-          el('span', { class: 'pq-on' }, el('i'), 'Включена')
+          el('span', { class: 'pq-on' }, el('i'), t('set.pqEnabled'))
         ),
       ];
 
@@ -789,17 +666,9 @@ function buildItemNodes(it, locked, opts) {
 function buildSection(sec, locked, opts) {
   const group = el('div', { class: 'settings-group' });
   for (const item of sec.items) {
-    for (const node of buildItemNodes(item, locked, opts)) {
-      group.appendChild(node);
-    }
+    for (const node of buildItemNodes(item, locked, opts)) group.appendChild(node);
   }
-  const heading = el(
-    'h2',
-    { class: 'set-sec-title' },
-    sec.title,
-    sec.desc ? ' ' : null,
-    sec.desc ? el('span', null, sec.desc) : null
-  );
+  const heading = el('h2', { class: 'set-sec-title' }, sec.title, sec.desc ? ' ' : null, sec.desc ? el('span', null, sec.desc) : null);
   return el('section', { class: 'set-sec', id: `sec-${sec.id}` }, heading, group);
 }
 
@@ -815,34 +684,30 @@ export function renderSettings(opts = {}) {
   const activeEl = document.activeElement;
   const focusKey = activeEl && root.contains(activeEl) ? activeEl.dataset?.key || null : null;
 
-  const themePref = opts.themePref || S.theme || 'system';
-  const accentPref = opts.accentPref || S.accent || 'goldapple';
-  const renderOpts = { themePref, accentPref };
+  const renderOpts = {
+    themePref: opts.themePref || S.theme || 'system',
+    accentPref: opts.accentPref || S.accent || 'goldapple',
+  };
+  const basicSections = getBasicSections();
+  const expertSections = getExpertSections();
 
   const frag = document.createDocumentFragment();
-
-  const nav = el('nav', { class: 'set-nav', 'aria-label': 'Разделы настроек' });
-  for (const s of SETTINGS_BASIC) {
-    nav.appendChild(el('button', { type: 'button', dataset: { jumpSec: s.id } }, s.title));
-  }
+  const nav = el('nav', { class: 'set-nav', 'aria-label': t('set.navAria') });
+  for (const s of basicSections) nav.appendChild(el('button', { type: 'button', dataset: { jumpSec: s.id } }, s.title));
   if (S.expert) {
     nav.appendChild(el('span', { class: 'set-nav-sep', 'aria-hidden': 'true' }));
-    for (const s of SETTINGS_EXPERT) {
-      nav.appendChild(el('button', { type: 'button', dataset: { jumpSec: s.id } }, s.title));
-    }
+    for (const s of expertSections) nav.appendChild(el('button', { type: 'button', dataset: { jumpSec: s.id } }, s.title));
   }
   frag.appendChild(nav);
 
-  for (const sec of SETTINGS_BASIC) {
-    frag.appendChild(buildSection(sec, false, renderOpts));
-  }
+  for (const sec of basicSections) frag.appendChild(buildSection(sec, false, renderOpts));
 
   frag.appendChild(
     el(
       'div',
       { class: `expert-card is-toggle${S.expert ? ' on' : ''}` },
-      buildInfo('Режим эксперта', 'Порты, DNS, маршрутизация, обход DPI и диагностика'),
-      buildSwitch('expert', S.expert, false, 'Режим эксперта')
+      buildInfo(t('set.expertTitle'), t('set.expertDesc')),
+      buildSwitch('expert', S.expert, false, t('set.expertTitle'))
     )
   );
 
@@ -853,23 +718,12 @@ export function renderSettings(opts = {}) {
           'div',
           { class: 'locked-note' },
           svgIcon('lock', 16),
-          el(
-            'div',
-            null,
-            el('b', null, 'Провайдер скрыл настройки'),
-            el(
-              'span',
-              null,
-              `«${sub.name}» не разрешает менять эти параметры для своих серверов. Чтобы их изменить, выберите другую подписку`
-            )
-          )
+          el('div', null, el('b', null, t('set.lockedTitle')), el('span', null, t('set.lockedDesc', { name: sub.name })))
         )
       );
     }
     const zone = el('div', { class: `expert-zone${locked ? ' is-locked' : ''}` });
-    for (const sec of SETTINGS_EXPERT) {
-      zone.appendChild(buildSection(sec, locked, renderOpts));
-    }
+    for (const sec of expertSections) zone.appendChild(buildSection(sec, locked, renderOpts));
     frag.appendChild(zone);
   }
 
@@ -877,7 +731,5 @@ export function renderSettings(opts = {}) {
   root.appendChild(frag);
 
   if (scroller) scroller.scrollTop = prevTop;
-  if (focusKey) {
-    root.querySelector(`.switch[data-key="${focusKey}"]`)?.focus();
-  }
+  if (focusKey) root.querySelector(`.switch[data-key="${focusKey}"]`)?.focus();
 }

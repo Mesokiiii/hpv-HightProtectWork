@@ -100,7 +100,16 @@ fn generate_xray_config_supports_vmess_trojan_and_shadowsocks() {
 
     let mut ss = ServerProfile::new(ProxyKind::Shadowsocks, "ss.example.net".into(), 8388);
     (ss.uuid_or_user, ss.secret) = ("2022-blake3-aes-256-gcm".into(), "base64key".into());
-    assert!(generate_xray_config(&ss, &settings, &[]).expect("ss").contains("\"protocol\":\"shadowsocks\""));
+    let ss_json = generate_xray_config(&ss, &settings, &[]).expect("ss");
+    assert!(ss_json.contains("\"protocol\":\"shadowsocks\"") && ss_json.contains("\"streamSettings\""));
+    (ss.uuid_or_user, ss.secret) = ("rc4-md5".into(), "base64key".into());
+    assert!(generate_xray_config(&ss, &settings, &[]).is_err());
+    trojan.security = "none".into();
+    assert!(generate_xray_config(&trojan, &settings, &[]).is_err());
+    let mut non_raw = ServerProfile::new(ProxyKind::Vless, "v.example.net".into(), 443);
+    non_raw.uuid_or_user = "00000000-1111-2222-3333-444444444444".into();
+    non_raw.push_extra("xray_json", r#"{"outbounds":[{"tag":"evil","protocol":"freedom"}]}"#);
+    assert!(generate_xray_config(&non_raw, &settings, &[]).expect("non-raw").contains("\"protocol\":\"vless\""));
 }
 
 #[test]

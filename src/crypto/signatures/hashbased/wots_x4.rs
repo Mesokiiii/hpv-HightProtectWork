@@ -113,7 +113,7 @@ pub(crate) fn chain_batch_x4(
         for lane in 0..4 {
             bufs[lane][38] = slot_step[lane];
         }
-        let outs = shake256_x4_fixed::<CHAIN_IN_LEN, 32>(&bufs);
+        let mut outs = shake256_x4_fixed::<CHAIN_IN_LEN, 32>(&bufs);
         for lane in 0..4 {
             let c = slot_chain[lane];
             if c == 0xFF {
@@ -138,6 +138,7 @@ pub(crate) fn chain_batch_x4(
                 bufs[lane][39..71].copy_from_slice(&outs[lane]);
             }
         }
+        outs.zeroize();
     }
     bufs.zeroize();
 }

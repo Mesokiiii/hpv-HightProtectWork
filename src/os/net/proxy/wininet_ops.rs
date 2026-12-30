@@ -6,8 +6,9 @@ use core::ptr;
 use super::restore::{ProxyPlan, ProxySnapshot};
 #[cfg(windows)]
 use super::wininet_ffi::{
-    GlobalFree, InternetQueryOptionW, InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION,
-    INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_AUTOCONFIG_URL,
+    GlobalFree, GlobalSize, InternetQueryOptionW, InternetSetOptionW,
+    INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_REFRESH,
+    INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_AUTOCONFIG_URL,
     INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_OPTION_LISTW,
     INTERNET_PER_CONN_PROXY_BYPASS, INTERNET_PER_CONN_PROXY_SERVER,
 };
@@ -45,6 +46,9 @@ pub(crate) fn apply_plan_live(plan: &ProxyPlan) -> OsNetResult<()> {
     if ok == 0 {
         return Err(OsNetError::last_error("InternetSetOptionW(PER_CONNECTION_OPTION)"));
     }
+    if list.dwOptionError != 0 {
+        return Err(OsNetError::Win32 { op: "InternetSetOptionW(dwOptionError)", code: list.dwOptionError });
+    }
     unsafe {
         let _ = InternetSetOptionW(ptr::null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, ptr::null_mut(), 0);
         let _ = InternetSetOptionW(ptr::null_mut(), INTERNET_OPTION_REFRESH, ptr::null_mut(), 0);
@@ -52,14 +56,30 @@ pub(crate) fn apply_plan_live(plan: &ProxyPlan) -> OsNetResult<()> {
     Ok(())
 }
 
-/// Reads a `GlobalAlloc`-allocated UTF-16 WinINet string and frees it immediately via `GlobalFree`.
+/// Frees any non-null WinINet `GlobalAlloc` string pointers in `opts[1..=3]`.
+#[cfg(windows)]
+unsafe fn free_option_strings(opts: &mut [INTERNET_PER_CONN_OPTIONW; 4]) {
+    for opt in &mut opts[1..] {
+        if !opt.Value.pszValue.is_null() {
+            let _ = GlobalFree(opt.Value.pszValue as LPVOID);
+            opt.Value.pszValue = ptr::null_mut();
+        }
+    }
+}
+
+/// Reads a `GlobalAlloc`-allocated UTF-16 WinINet string (bounded by `GlobalSize`) and frees it.
 #[cfg(windows)]
 unsafe fn take_global_wstr(p: LPWSTR) -> Option<String> {
     if p.is_null() {
         return None;
     }
+    let max_u16 = GlobalSize(p as LPVOID) / 2;
+    if max_u16 == 0 {
+        let _ = GlobalFree(p as LPVOID);
+        return None;
+    }
     let mut len = 0usize;
-    while *p.add(len) != 0 {
+    while len < max_u16 && *p.add(len) != 0 {
         len += 1;
     }
     let s = from_wide_null(core::slice::from_raw_parts(p, len));
@@ -93,7 +113,12 @@ pub(crate) fn query_snapshot_live() -> OsNetResult<ProxySnapshot> {
         )
     };
     if ok == 0 {
+        unsafe { free_option_strings(&mut opts); }
         return Err(OsNetError::last_error("InternetQueryOptionW(PER_CONNECTION_OPTION)"));
+    }
+    if list.dwOptionError != 0 {
+        unsafe { free_option_strings(&mut opts); }
+        return Err(OsNetError::Win32 { op: "InternetQueryOptionW(dwOptionError)", code: list.dwOptionError });
     }
     // SAFETY: Each option slot matches its queried type and WinINet strings are freed via GlobalFree.
     let (flags, server, bypass, pac) = unsafe {

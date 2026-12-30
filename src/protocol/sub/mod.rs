@@ -1,11 +1,15 @@
 //! Subscription metadata headers, auto-detecting body parser, deep-link unwrapping, and fetchers.
 
+mod fetch_common;
 pub mod fetcher;
 pub mod headers;
 mod headers_hpw;
 pub mod headers_meta;
+mod headers_sanitize;
+mod http_chunked;
 pub mod http_parse;
 pub mod json_sub;
+mod json_sub_extra;
 mod json_sub_meta;
 pub mod linux_fetch;
 pub mod meta;

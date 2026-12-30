@@ -20,6 +20,7 @@ pub enum SigError {
     InvalidSignature,
     InvalidEncoding,
     LeafIndexOutOfRange,
+    LeafAlreadyUsed,
     LeavesExhausted,
     VerificationFailed,
 }
@@ -31,6 +32,7 @@ impl fmt::Display for SigError {
             Self::InvalidSignature => f.write_str("invalid signature payload"),
             Self::InvalidEncoding => f.write_str("invalid signature or key byte length"),
             Self::LeafIndexOutOfRange => f.write_str("PQ Merkle leaf index out of range"),
+            Self::LeafAlreadyUsed => f.write_str("PQ Merkle one-time leaf already used"),
             Self::LeavesExhausted => f.write_str("all PQ Merkle one-time leaves exhausted"),
             Self::VerificationFailed => f.write_str("hybrid signature verification failed"),
         }

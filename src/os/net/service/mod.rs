@@ -3,6 +3,7 @@
 pub mod autostart;
 pub(crate) mod autostart_reg;
 pub mod lifecycle;
+mod lifecycle_scm;
 pub mod scm_ffi;
 pub mod state;
 

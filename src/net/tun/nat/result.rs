@@ -3,8 +3,20 @@
 use super::engine::TunNatEngine;
 use super::flow::FlowKey;
 use crate::net::packet::{
-    extract_qname, Ipv4Packet, TcpSegment, UdpDatagram, IPPROTO_TCP, IPPROTO_UDP,
+    extract_qname, DnsHeader, Ipv4Packet, TcpSegment, UdpDatagram, IPPROTO_TCP, IPPROTO_UDP,
 };
+
+#[inline]
+pub(super) fn extract_dns_query_qname(payload: &[u8], out: &mut [u8; 256]) -> usize {
+    if let Ok(hdr) = DnsHeader::parse(payload) {
+        if hdr.is_query() && hdr.qdcount == 1 {
+            if let Ok(n) = extract_qname(payload, out) {
+                return n;
+            }
+        }
+    }
+    0
+}
 use crate::net::tun::TunError;
 use crate::routing::{RouteAction, RouteContext, RoutingEngine};
 
@@ -64,6 +76,9 @@ impl<const CAP: usize> TunNatEngine<CAP> {
         process_name: Option<&str>,
     ) -> Result<OutboundNatResult, TunError> {
         let ip = Ipv4Packet::parse(pkt).map_err(|_| TunError::MalformedPacket)?;
+        if ip.more_fragments() || ip.frag_offset() != 0 {
+            return Err(TunError::MalformedPacket);
+        }
         let src_ip = ip.src_ip();
         let dst_ip = ip.dst_ip();
         let proto = ip.protocol();
@@ -78,9 +93,7 @@ impl<const CAP: usize> TunNatEngine<CAP> {
                 let udp =
                     UdpDatagram::parse(ip.payload()).map_err(|_| TunError::MalformedPacket)?;
                 if udp.dst_port() == 53 {
-                    if let Ok(n) = extract_qname(udp.payload(), &mut dns_qname) {
-                        dns_qname_len = n as u16;
-                    }
+                    dns_qname_len = extract_dns_query_qname(udp.payload(), &mut dns_qname) as u16;
                 }
                 (udp.src_port(), udp.dst_port())
             }

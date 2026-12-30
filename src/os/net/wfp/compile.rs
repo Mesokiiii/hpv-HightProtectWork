@@ -13,6 +13,7 @@ use super::ffi::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_V4_ADDR_AND_MASK, FWP_V6_ADDR_AND_MASK,
     FWP_VALUE0, IPPROTO_ICMPV6, IPPROTO_UDP,
 };
+use super::filter_types::FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;
 use super::filters::{WfpAction, WfpIpVersion, WfpRuleKind, WfpRuleSpec};
 use super::session::WfpDynamicSession;
 use crate::os::net::OsNetResult;
@@ -78,10 +79,14 @@ pub(crate) fn apply_rule(
                 count = 4;
             }
         }
-        WfpRuleKind::AllowIcmpv6Ndp { icmp_type, .. } => {
+        WfpRuleKind::AllowIcmpv6Ndp { icmp_type, remote_cidr, .. } => {
             conds[0] = cond_proto(IPPROTO_ICMPV6);
             conds[1] = cond_icmp_type(*icmp_type);
             count = 2;
+            if let Some((ip, prefix_len)) = *remote_cidr {
+                conds[2] = cond_remote_cidr(ip, prefix_len, &mut v4_slot, &mut v6_slot);
+                count = 3;
+            }
         }
         WfpRuleKind::BlockDnsLeak { proto, port, .. } => {
             conds[0] = cond_proto(*proto);
@@ -91,14 +96,14 @@ pub(crate) fn apply_rule(
         WfpRuleKind::BlockAllEgress { .. } => {}
     }
 
-    let action_ty = match rule.action {
-        WfpAction::Permit => FWP_ACTION_PERMIT,
-        WfpAction::Block => FWP_ACTION_BLOCK,
+    let (action_ty, filter_flags) = match rule.action {
+        WfpAction::Permit => (FWP_ACTION_PERMIT, 0),
+        WfpAction::Block => (FWP_ACTION_BLOCK, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT),
     };
     let filter = FWPM_FILTER0 {
         filterKey: GUID::zeroed(),
         displayData: FWPM_DISPLAY_DATA0 { name: wide_name.as_mut_ptr(), description: ptr::null_mut() },
-        flags: 0,
+        flags: filter_flags,
         providerKey: ptr::null_mut(),
         providerData: FWP_BYTE_BLOB::zeroed(),
         layerKey: layer_guid(rule.ip_version(), rule.direction()),

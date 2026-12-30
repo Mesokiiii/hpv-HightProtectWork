@@ -97,6 +97,9 @@ fn decode_unicode_escape(bytes: &[u8], pos: &mut usize, out: &mut String) -> Res
     } else {
         u1 as u32
     };
+    if cp == 0 {
+        return Err(IpcError::JsonSyntax("NUL unicode escape \\u0000 rejected".into()));
+    }
     let ch = char::from_u32(cp).ok_or_else(|| IpcError::JsonSyntax("invalid codepoint".into()))?;
     out.push(ch);
     Ok(())

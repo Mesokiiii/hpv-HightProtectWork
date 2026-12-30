@@ -2,7 +2,7 @@
 //! redacted profile/subscription roundtrips, daemon v2 dispatch, and concurrent burst workers.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, thread};
+use std::{path::PathBuf, sync::{Arc, Mutex}, thread};
 
 use crate::app::daemon::{controller::DaemonController, service::DaemonService};
 use crate::ipc::commands::{IpcCommand, IpcResponse, RedactedProfile, RedactedSubscription};
@@ -23,12 +23,15 @@ fn exact_sibling_allowlists_reject_rogue_binaries_in_same_dir() {
     for ok in [r"\\?\C:\Program Files\new_hpw\new_hpw.exe", r"C:\Program Files\new_hpw\HPW-TRAY.EXE", r"C:\Program Files\new_hpw\hpw-ui.exe"] { assert!(win.verify_path(ok).is_ok()); }
     assert!(win.verify_path(r"C:\Program Files\new_hpw\rogue.exe").is_err() && win.verify_path(r"C:\Program Files\new_hpw\hpw-tray.exe\evil.exe").is_err());
     assert!(AllowedPeerPolicy::exact_siblings_in_dir(r"C:\App", &["../evil.exe"]).is_err());
-
-    let ux = UnixPeerPolicy::exact_siblings_in_dir(vec![1000, 0], Path::new("/opt/new_hpw"), DEFAULT_LINUX_PEERS).unwrap();
-    let ok = UnixPeerInfo { pid: 99, uid: 1000, gid: 1000, exe_path: Some(PathBuf::from("/opt/new_hpw/hpw-tray")) };
-    assert!(ux.verify_peer(&ok).is_ok() && ux.verify_peer(&UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw/hpw-ui")), ..ok.clone() }).is_ok());
-    assert!(ux.verify_peer(&UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw/rogue")), ..ok.clone() }).is_err());
-    assert!(ux.verify_peer(&UnixPeerInfo { exe_path: Some(PathBuf::from("/opt/new_hpw/hpw-tray (deleted)")), ..ok.clone() }).is_err() && ux.verify_peer(&UnixPeerInfo { uid: 1001, ..ok }).is_err());
+    let ux_dir = temp_test_dir("ux_allow");
+    std::fs::create_dir_all(&ux_dir).unwrap();
+    for name in DEFAULT_LINUX_PEERS { std::fs::write(ux_dir.join(name), b"").unwrap(); }
+    let ux = UnixPeerPolicy::exact_siblings_in_dir(vec![1000, 0], &ux_dir, DEFAULT_LINUX_PEERS).unwrap();
+    let ok = UnixPeerInfo { pid: 99, uid: 1000, gid: 1000, exe_path: Some(ux_dir.join("hpw-tray")) };
+    assert!(ux.verify_peer(&ok).is_ok() && ux.verify_peer(&UnixPeerInfo { exe_path: Some(ux_dir.join("hpw-ui")), ..ok.clone() }).is_ok());
+    assert!(ux.verify_peer(&UnixPeerInfo { exe_path: Some(ux_dir.join("rogue")), ..ok.clone() }).is_err());
+    assert!(ux.verify_peer(&UnixPeerInfo { exe_path: Some(ux_dir.join("hpw-tray (deleted)")), ..ok.clone() }).is_err() && ux.verify_peer(&UnixPeerInfo { uid: 1001, ..ok }).is_err());
+    let _ = std::fs::remove_dir_all(&ux_dir);
 }
 
 #[test]
@@ -104,7 +107,6 @@ fn daemon_v2_redaction_and_concurrent_burst_workers() {
     let ((c1, s1), (c2, s2)) = (MemoryPipeChannel::pair(), MemoryPipeChannel::pair());
     assert!(DaemonService::spawn_burst_client(Arc::clone(&svc), token.clone(), Arc::clone(&active), Arc::clone(&shutdown), s1, || {}));
     assert!(DaemonService::spawn_burst_client(Arc::clone(&svc), token.clone(), Arc::clone(&active), Arc::clone(&shutdown), s2, || {}));
-
     let tok2 = token.clone();
     let t2 = thread::spawn(move || {
         let mut cli = IpcClient::connect_memory(c2, tok2);
@@ -113,7 +115,6 @@ fn daemon_v2_redaction_and_concurrent_burst_workers() {
         let IpcResponse::UpdateInfo { current_version, stage, pq_verified, .. } = cli.call(&IpcCommand::UpdateStatus).unwrap() else { panic!("UpdateInfo") };
         assert_eq!((current_version.as_str(), stage.as_str(), pq_verified), (env!("CARGO_PKG_VERSION"), "idle", false));
     });
-
     let mut cli1 = IpcClient::connect_memory(c1, token);
     let secret_uuid = "11111111-2222-3333-4444-555555555555";
     let uri = format!("vless://{secret_uuid}@vpn.example.com:443?security=reality&pbk=TOPSECRETKEY&sid=SECRETSID42#Node1");
@@ -132,7 +133,7 @@ fn daemon_v2_redaction_and_concurrent_burst_workers() {
     let wire_s = String::from_utf8(subs_resp.to_json_bytes()).unwrap();
     assert!(!wire_s.contains("SUPER_SECRET_SUB_TOK") && !wire_s.contains("sub.secret.example"));
     let IpcResponse::Subscriptions(s) = subs_resp else { panic!("Subscriptions") };
-    assert_eq!((s.len(), s[0].tag.as_str(), s[0].provider_id.as_deref(), s[0].fallback_url.as_deref()), (1, "green", Some("GngjX0Dn"), Some("https://nam-connect.online/tok")));
+    assert_eq!((s.len(), s[0].tag.as_str(), s[0].provider_id.as_deref(), s[0].fallback_url.as_deref()), (1, "green", Some("GngjX0Dn"), None));
     assert!(s[0].update_always && s[0].hwid_required && s[0].hide_settings);
     assert_eq!((s[0].announce.as_deref(), s[0].support_url.as_deref(), s[0].theme_url.as_deref()), (Some("Hello"), Some("https://t.me/sup"), Some("https://cdn.example/t.json")));
 

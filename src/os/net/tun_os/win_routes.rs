@@ -6,7 +6,8 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use super::hosts_ip::is_public_ipv4;
-use super::win_luid::wait_for_tun_interface_luid;
+use super::win_luid::{validate_ifname, wait_for_tun_interface_luid};
+#[cfg(windows)] use crate::os::net::win_sys32::system32_bin;
 #[cfg(any(windows, target_os = "linux"))] use crate::os::net::resilience::dns_flush::flush_os_dns_cache;
 #[cfg(windows)] const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -17,11 +18,18 @@ pub fn wait_for_tun_interface(ifname: &str, timeout: Duration) -> Result<u32, St
 
 /// Assigns static IPv4, MTU, metric, and DNS servers to the TUN interface (legacy/Linux path).
 pub fn configure_tun_interface(ifname: &str, ipv4: &str, mask: &str, dns: &[&str], mtu: u16, metric: u32) -> Result<(), String> {
+    validate_ifname(ifname)?;
+    let ip: Ipv4Addr = ipv4.parse().map_err(|_| "invalid TUN ipv4 address".to_string())?;
+    let msk: Ipv4Addr = mask.parse().map_err(|_| "invalid TUN ipv4 mask".to_string())?;
+    let dns_ips: Vec<Ipv4Addr> = dns.iter()
+        .map(|d| d.parse::<Ipv4Addr>().map_err(|_| format!("invalid DNS ipv4: {d}")))
+        .collect::<Result<_, _>>()?;
+    let (ip_s, msk_s) = (ip.to_string(), msk.to_string());
     #[cfg(windows)] {
-        let (netsh, nk) = (sys32_bin("netsh.exe"), format!("name={ifname}"));
-        run_cmd(&netsh, &["interface", "ip", "set", "address", &nk, "source=static", &format!("addr={ipv4}"), &format!("mask={mask}"), "gateway=none"])?;
+        let (netsh, nk) = (system32_bin("netsh.exe"), format!("name={ifname}"));
+        run_cmd(&netsh, &["interface", "ip", "set", "address", &nk, "source=static", &format!("addr={ip_s}"), &format!("mask={msk_s}"), "gateway=none"])?;
         run_cmd(&netsh, &["interface", "ipv4", "set", "interface", ifname, &format!("metric={metric}"), &format!("mtu={mtu}")])?;
-        for (i, d) in dns.iter().enumerate() {
+        for (i, d) in dns_ips.iter().enumerate() {
             let addr = format!("addr={d}");
             if i == 0 { run_cmd(&netsh, &["interface", "ip", "set", "dns", &nk, "source=static", &addr, "validate=no"])?; }
             else { run_cmd(&netsh, &["interface", "ip", "add", "dns", &nk, &addr, &format!("index={}", i + 1), "validate=no"])?; }
@@ -29,12 +37,15 @@ pub fn configure_tun_interface(ifname: &str, ipv4: &str, mask: &str, dns: &[&str
         Ok(())
     }
     #[cfg(target_os = "linux")] {
-        let _ = (mask, dns, metric);
-        run_cmd("ip", &["addr", "replace", &format!("{ipv4}/30"), "dev", ifname])?;
+        let _ = (msk_s, dns_ips, metric);
+        let bits = u32::from(msk);
+        let pfx = bits.leading_ones();
+        if pfx == 0 || bits.trailing_zeros() + pfx != 32 { return Err("non-contiguous TUN IPv4 netmask".into()); }
+        run_cmd("ip", &["addr", "replace", &format!("{ip_s}/{pfx}"), "dev", ifname])?;
         run_cmd("ip", &["link", "set", "dev", ifname, "mtu", &mtu.to_string(), "up"])
     }
     #[cfg(not(any(windows, target_os = "linux")))]
-    { let _ = (ifname, ipv4, mask, dns, mtu, metric); Err("unsupported platform".into()) }
+    { let _ = (ip_s, msk_s, dns_ips, mtu, metric); Err("unsupported platform".into()) }
 }
 
 /// Installs `/32` host bypass routes for public server IPv4s via the physical uplink gateway.
@@ -60,7 +71,7 @@ pub fn add_bypass_routes(ips: &[Ipv4Addr], gw: [u8; 4], uplink_if: u32) -> Resul
 
 /// Removes previously installed `/32` host bypass routes (best-effort cleanup).
 pub fn remove_bypass_routes(ips: &[Ipv4Addr]) {
-    #[cfg(windows)] let route = sys32_bin("route.exe");
+    #[cfg(windows)] let route = system32_bin("route.exe");
     for &ip in ips {
         let ip_s = ip.to_string();
         #[cfg(windows)] let _ = run_cmd(&route, &["delete", &ip_s, "mask", "255.255.255.255"]);
@@ -71,28 +82,33 @@ pub fn remove_bypass_routes(ips: &[Ipv4Addr]) {
 
 /// Installs split-default routes (`0.0.0.0/1` + `128.0.0.0/1`) into TUN and flushes OS DNS.
 pub fn install_split_default_routes(tun_if_index: u32, tun_gw: &str, metric: u32) -> Result<(), String> {
+    let gw: Ipv4Addr = tun_gw.parse().map_err(|_| "invalid TUN gateway ipv4".to_string())?;
+    let gw_s = gw.to_string();
     #[cfg(windows)] {
         let (m, idx) = (metric.to_string(), tun_if_index.to_string());
         for net in ["0.0.0.0", "128.0.0.0"] {
-            if let Err(e) = win_route_upsert(net, "128.0.0.0", tun_gw, &m, &idx) { remove_split_default_routes(); return Err(e); }
+            if let Err(e) = win_route_upsert(net, "128.0.0.0", &gw_s, &m, &idx) { remove_split_default_routes(); return Err(e); }
         }
         let _ = flush_os_dns_cache(false); Ok(())
     }
     #[cfg(target_os = "linux")] {
-        let _ = (tun_if_index, tun_gw, metric);
+        let _ = (gw_s, metric);
+        let ifname = super::win_luid::resolve_interface_alias(tun_if_index)
+            .ok_or_else(|| format!("cannot resolve interface name for if_index={tun_if_index}"))?;
+        validate_ifname(&ifname)?;
         for cidr in ["0.0.0.0/1", "128.0.0.0/1"] {
-            if let Err(e) = run_cmd("ip", &["route", "replace", cidr, "dev", super::DEFAULT_TUN_NAME]) { remove_split_default_routes(); return Err(e); }
+            if let Err(e) = run_cmd("ip", &["route", "replace", cidr, "dev", &ifname]) { remove_split_default_routes(); return Err(e); }
         }
         let _ = flush_os_dns_cache(false); Ok(())
     }
     #[cfg(not(any(windows, target_os = "linux")))]
-    { let _ = (tun_if_index, tun_gw, metric); Err("unsupported platform".into()) }
+    { let _ = (tun_if_index, gw_s, metric); Err("unsupported platform".into()) }
 }
 
 /// Removes split-default routes (`0.0.0.0/1` + `128.0.0.0/1`) and flushes OS DNS cache.
 pub fn remove_split_default_routes() {
     #[cfg(windows)] {
-        let route = sys32_bin("route.exe");
+        let route = system32_bin("route.exe");
         for net in ["0.0.0.0", "128.0.0.0"] { let _ = run_cmd(&route, &["delete", net, "mask", "128.0.0.0"]); }
         let _ = flush_os_dns_cache(false);
     }
@@ -102,12 +118,8 @@ pub fn remove_split_default_routes() {
     }
 }
 
-#[cfg(windows)] fn sys32_bin(name: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-    std::path::PathBuf::from(root).join("System32").join(name)
-}
 #[cfg(windows)] fn win_route_upsert(dest: &str, mask: &str, gw: &str, metric: &str, if_idx: &str) -> Result<(), String> {
-    let route = sys32_bin("route.exe");
+    let route = system32_bin("route.exe");
     let add = ["add", dest, "mask", mask, gw, "metric", metric, "if", if_idx];
     let chg = ["change", dest, "mask", mask, gw, "metric", metric, "if", if_idx];
     run_cmd(&route, &add).or_else(|_| run_cmd(&route, &chg))

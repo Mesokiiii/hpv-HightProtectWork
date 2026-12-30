@@ -23,9 +23,13 @@ use crate::ipc::wire::challenge::HandshakeIdentity;
 use crate::ipc::IpcError;
 
 #[cfg(target_os = "linux")]
-use super::abi::{default_runtime_dir, format_unix_socket_path, validate_unix_socket_path};
+use super::abi::{
+    current_euid, default_runtime_dir, format_unix_socket_path, validate_unix_socket_path,
+};
 #[cfg(target_os = "linux")]
 use super::peer_cred::{query_peer_credentials, UnixPeerInfo, UnixPeerPolicy};
+#[cfg(target_os = "linux")]
+use super::server_fs::{is_shared_root, set_stream_timeouts};
 
 /// Mutually authenticated Linux UDS IPC client sharing KMAC256 wire parity with Windows.
 #[cfg(target_os = "linux")]
@@ -114,6 +118,26 @@ impl UnixIpcClient {
 
 #[cfg(target_os = "linux")]
 fn open_unix_stream(path: &Path) -> Result<UnixStream, IpcError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let _ = validate_unix_socket_path(path)?;
-    Ok(UnixStream::connect(path)?)
+    let euid = current_euid();
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let pmeta = std::fs::symlink_metadata(parent)?;
+        if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+            return Err(IpcError::InvalidPipeName("socket parent dir must not be a symlink".into()));
+        }
+        if !is_shared_root(parent) && pmeta.uid() != euid && pmeta.uid() != 0 {
+            return Err(IpcError::PeerRejected("socket parent dir owner rejected".into()));
+        }
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+        return Err(IpcError::InvalidPipeName("target path is not a regular unix socket".into()));
+    }
+    if meta.uid() != euid && meta.uid() != 0 {
+        return Err(IpcError::PeerRejected("unix socket owner rejected".into()));
+    }
+    let stream = UnixStream::connect(path)?;
+    set_stream_timeouts(&stream)?;
+    Ok(stream)
 }

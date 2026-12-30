@@ -2,9 +2,6 @@
 //! (`ML-KEM-1024 + X25519 + Dual-PRF combiner + ChaCha20-Poly1305 + Ed25519`).
 
 use crate::crypto::classical::x25519::{X25519Public, X25519Secret};
-use crate::crypto::envelope::combiner::combine_hybrid_secrets;
-use crate::crypto::hash::blake3::blake3_derive_key_32;
-use crate::crypto::hash::keccak::{sha3_256, Sha3_512};
 use crate::crypto::pq::mlkem::{decaps, encaps_from_coins, MlKem1024Ct, MlKem1024Dk, MlKem1024Ek};
 use crate::crypto::signatures::ed25519::{verify as ed_verify, Ed25519Public, Ed25519Secret, Ed25519Sig};
 use crate::crypto::symmetric::chacha::{chacha20_poly1305_open_in_place, chacha20_poly1305_seal_in_place};
@@ -12,44 +9,13 @@ use crate::lowlevel::compress::{compress_if_beneficial, decompress_framed};
 use crate::lowlevel::ct::{ct_eq_16, ct_eq_32};
 use crate::lowlevel::memory::{SecretBuf, Zeroize};
 use crate::os::win32::entropy::random_array;
+
 use super::policy::PolicyFlags;
-
-pub const TIER_B_MAGIC: &[u8; 4] = b"HPWC";
-const VER_1: u8 = 1;
-const FLAG_COMPRESSED: u8 = 0x01;
-const HDR_LEN: usize = 4 + 1 + 1 + 4 + 8 + 8 + 16 + 32 + 32 + 1568; // 1674
-const MAX_BODY_LEN: usize = 2 * 1024 * 1024;
-const MAX_BLOB_LEN: usize = HDR_LEN + MAX_BODY_LEN + 80;
-const SIG_DOM: &[u8] = b"HPW-TIERB-V1";
-
-/// Decoded and authenticated Tier B post-quantum subscription envelope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TierBEnvelope {
-    pub policy: PolicyFlags,
-    pub provider_pk: [u8; 32],
-    pub issued_at: u64,
-    pub expires_at: u64,
-    pub challenge_echo: [u8; 16],
-    pub body: Vec<u8>,
-}
-
-fn derive_aead_kn(
-    x_ss: &[u8; 32], kem_ss: &[u8; 32], hdr: &[u8],
-    cli_x_pk: &[u8; 32], cli_ek: &[u8], challenge: &[u8; 16],
-) -> (SecretBuf<32>, SecretBuf<12>) {
-    let mut th = Sha3_512::new();
-    th.update(b"HPW-TIERB-TRANSCRIPT-V1");
-    th.update(hdr);
-    th.update(cli_x_pk);
-    th.update(&sha3_256(cli_ek));
-    let transcript = th.finalize();
-    let psk = SecretBuf::new(blake3_derive_key_32("HPW-TIERB-V1-CHALLENGE", challenge));
-    let mut master = combine_hybrid_secrets(x_ss, kem_ss, psk.as_bytes(), &transcript);
-    let key = SecretBuf::new(master.as_bytes()[..32].try_into().unwrap());
-    let nonce = SecretBuf::new(master.as_bytes()[32..44].try_into().unwrap());
-    master.zeroize();
-    (key, nonce)
-}
+pub use super::tier_b_kdf::{TierBEnvelope, TIER_B_MAGIC};
+use super::tier_b_kdf::{
+    derive_aead_kn, FLAG_COMPRESSED, HDR_LEN, MAX_BLOB_LEN, MAX_BODY_LEN, MAX_CLOCK_SKEW_SECS,
+    SIG_DOM, VER_1,
+};
 
 /// Seals `body` into a post-quantum `application/x-hpw-crypt` envelope echoing `challenge_nonce`.
 #[allow(clippy::too_many_arguments)]
@@ -59,6 +25,9 @@ pub fn seal_tier_b(
     challenge_nonce: [u8; 16], issued_at: u64, expires_at: u64,
 ) -> Result<Vec<u8>, String> {
     if body.len() > MAX_BODY_LEN { return Err("tier_b body exceeds 2 MiB".into()); }
+    if expires_at != 0 && issued_at > expires_at {
+        return Err("tier_b issued_at after expires_at".into());
+    }
     let ek = MlKem1024Ek::from_slice(cli_eph_mlkem_ek).map_err(|e| e.to_string())?;
     let coins = SecretBuf::new(random_array::<32>().map_err(|e| e.to_string())?);
     let (kem_ct, kem_ss_raw) = encaps_from_coins(&ek, coins.as_bytes()).map_err(|e| e.to_string())?;
@@ -96,7 +65,7 @@ pub fn seal_tier_b(
     Ok(out)
 }
 
-/// Verifies Ed25519 FIRST, checks challenge nonce and expiry, then decapsulates and decrypts Tier B.
+/// Verifies Ed25519 FIRST, checks nonce, `issued_at`/`expires_at`, then decapsulates and decrypts Tier B.
 pub fn open_tier_b(
     blob: &[u8], cli_eph_x25519_sk: &[u8; 32], cli_eph_mlkem_dk: &[u8; 3168],
     expected_nonce: &[u8; 16], expected_pk: Option<&[u8; 32]>, now_unix: u64,
@@ -122,6 +91,10 @@ pub fn open_tier_b(
         return Err("tier_b Ed25519 verification failed".into());
     }
     if !ct_eq_16(&challenge_echo, expected_nonce) { return Err("tier_b challenge nonce mismatch".into()); }
+    if expires_at != 0 && issued_at > expires_at { return Err("tier_b issued_at after expires_at".into()); }
+    if issued_at > now_unix.saturating_add(MAX_CLOCK_SKEW_SECS) {
+        return Err("tier_b issued_at in the future".into());
+    }
     if expires_at != 0 && now_unix >= expires_at { return Err("tier_b envelope expired".into()); }
     let srv_x_pk: [u8; 32] = blob[74..106].try_into().unwrap();
     let kem_ct = MlKem1024Ct::from_slice(&blob[106..HDR_LEN]).map_err(|e| e.to_string())?;

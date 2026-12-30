@@ -105,3 +105,25 @@ fn test_dk_redacted_debug_and_zeroize() {
     dk.zeroize();
     assert!(dk.as_bytes().iter().all(|&b| b == 0));
 }
+
+#[test]
+fn test_mlkem1024_dk_validation_fips203() {
+    use crate::crypto::hash::keccak::sha3::sha3_256;
+    use super::super::params::POLYVEC_BYTES;
+
+    let (_, dk) = keygen_from_seed(&[0x12u8; 32], &[0x34u8; 32]);
+    assert!(MlKem1024Dk::from_slice(dk.as_bytes()).is_ok());
+
+    // Flip 1 bit in h_ek -> InvalidDecapsulationKey.
+    let mut bad_h = *dk.as_bytes();
+    bad_h[POLYVEC_BYTES + EK_BYTES] ^= 0x01;
+    assert_eq!(MlKem1024Dk::from_slice(&bad_h).err(), Some(MlKemError::InvalidDecapsulationKey));
+
+    // Set t_bytes[0] coeff >= 3329 and recompute h_ek -> still rejected by modulus check!
+    let mut bad_t = *dk.as_bytes();
+    bad_t[POLYVEC_BYTES] = 0xFF;
+    bad_t[POLYVEC_BYTES + 1] |= 0x0F;
+    let new_h = sha3_256(&bad_t[POLYVEC_BYTES..POLYVEC_BYTES + EK_BYTES]);
+    bad_t[POLYVEC_BYTES + EK_BYTES..POLYVEC_BYTES + EK_BYTES + 32].copy_from_slice(&new_h);
+    assert_eq!(MlKem1024Dk::from_slice(&bad_t).err(), Some(MlKemError::InvalidDecapsulationKey));
+}

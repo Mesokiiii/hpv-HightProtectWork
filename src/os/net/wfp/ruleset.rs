@@ -14,7 +14,7 @@ const V4_V6: [WfpIpVersion; 2] = [WfpIpVersion::V4, WfpIpVersion::V6];
 /// Composes the full hardened dual-stack Kill-Switch ruleset for `cfg`:
 /// - Weight 15: Loopback (`CONNECT` + `RECV_ACCEPT`, V4 + V6)
 /// - Weight 14: Active TUN `NET_LUID` (`CONNECT` + `RECV_ACCEPT`, V4 + V6)
-/// - Weight 13: DHCPv4 (`68<->67`), scoped DHCPv6 (`ff02::1:2/128`, `fe80::/10`), ICMPv6 NDP (`133..=136`)
+/// - Weight 13: Scoped DHCPv4 (`255.255.255.255/32` out; broadcast/private/LL in), DHCPv6, NDP (`fe80::/10`, `ff02::/16`)
 /// - Weight 12: Verified `allowed_app_paths` (`xray.exe`) + `vpn_servers` (`CONNECT` + `RECV_ACCEPT`)
 /// - Weight  9: DNS / DoT / DoQ leak blocks (UDP/TCP 53 & 853, strictly above LAN)
 /// - Weight  6: Optional RFC1918 / link-local / ULA LAN access
@@ -54,26 +54,41 @@ fn permit(name: String, weight: u8, kind: WfpRuleKind) -> WfpRuleSpec {
 }
 
 fn push_dhcp_and_ndp_rules(b: &mut WfpTransactionBuilder) {
-    // DHCPv4: 68<->67 outbound & inbound
-    for d in DIRS {
-        b.push_rule(permit(format!("new_hpw allow DHCPv4 {d:?}"), 13,
-            WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V4, direction: d, remote_cidr: None }));
+    // DHCPv4: outbound strictly broadcast 255.255.255.255/32; inbound limited to broadcast + private/LL servers (no public IP).
+    let v4_bcast = (IpAddr::V4(Ipv4Addr::BROADCAST), 32u8);
+    b.push_rule(permit("new_hpw allow DHCPv4 Outbound".into(), 13,
+        WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V4, direction: WfpDirection::Outbound, remote_cidr: Some(v4_bcast) }));
+    for cidr in [
+        v4_bcast,
+        (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
+        (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
+        (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
+        (IpAddr::V4(Ipv4Addr::new(169, 254, 0, 0)), 16),
+    ] {
+        b.push_rule(permit(format!("new_hpw allow DHCPv4 Inbound {}/{}", cidr.0, cidr.1), 13,
+            WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V4, direction: WfpDirection::Inbound, remote_cidr: Some(cidr) }));
     }
-    // DHCPv6 (RFC 8415): scoped to ff02::1:2/128 (outbound) and fe80::/10 (outbound & inbound)
+    // DHCPv6 (RFC 8415): scoped to ff02::1:2/128 (outbound) and fe80::/10 (outbound & inbound).
     let all_dhcp_v6 = (IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2)), 128u8);
     let link_local_v6 = (IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0)), 10u8);
+    let link_mcast_v6 = (IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0)), 16u8);
     b.push_rule(permit("new_hpw allow DHCPv6 multicast Outbound".into(), 13,
         WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V6, direction: WfpDirection::Outbound, remote_cidr: Some(all_dhcp_v6) }));
     for d in DIRS {
         b.push_rule(permit(format!("new_hpw allow DHCPv6 link-local {d:?}"), 13,
             WfpRuleKind::AllowDhcp { ip_version: WfpIpVersion::V6, direction: d, remote_cidr: Some(link_local_v6) }));
     }
-    // IPv6 ICMPv6 NDP: RS(133)/NS(135)/NA(136) out; RA(134)/NS(135)/NA(136) in; Redirect(137) blocked
-    for (dir, types) in [(WfpDirection::Outbound, [133u16, 135, 136]), (WfpDirection::Inbound, [134u16, 135, 136])] {
-        for icmp_type in types {
-            b.push_rule(permit(format!("new_hpw allow ICMPv6 NDP {icmp_type} {dir:?}"), 13,
-                WfpRuleKind::AllowIcmpv6Ndp { icmp_type, direction: dir }));
-        }
+    // IPv6 ICMPv6 NDP (RFC 4861): strictly scoped to fe80::/10 / ff02::/16; Redirect(137) blocked.
+    for (dir, icmp_type, cidr) in [
+        (WfpDirection::Outbound, 133u16, link_mcast_v6),
+        (WfpDirection::Outbound, 135, link_local_v6), (WfpDirection::Outbound, 135, link_mcast_v6),
+        (WfpDirection::Outbound, 136, link_local_v6), (WfpDirection::Outbound, 136, link_mcast_v6),
+        (WfpDirection::Inbound, 134, link_local_v6),
+        (WfpDirection::Inbound, 135, link_local_v6), (WfpDirection::Inbound, 135, link_mcast_v6),
+        (WfpDirection::Inbound, 136, link_local_v6), (WfpDirection::Inbound, 136, link_mcast_v6),
+    ] {
+        b.push_rule(permit(format!("new_hpw allow ICMPv6 NDP {icmp_type} {dir:?}"), 13,
+            WfpRuleKind::AllowIcmpv6Ndp { icmp_type, direction: dir, remote_cidr: Some(cidr) }));
     }
 }
 

@@ -142,6 +142,6 @@ fn status_json_backward_compat_and_lockdown_roundtrip() {
 fn per_session_sddl_includes_medium_mic_and_builds_sd() {
     use crate::ipc::pipe::win_acl::{build_per_session_sddl, build_pipe_security_descriptor};
     let sddl = build_per_session_sddl().expect("build_per_session_sddl must succeed");
-    assert!(sddl.ends_with("S:(ML;;NW;;;ME)"), "missing Medium MIC SACL: {sddl}");
+    assert!(sddl.ends_with("S:(ML;;NWNR;;;ME)"), "missing Medium NWNR MIC SACL: {sddl}");
     assert!(build_pipe_security_descriptor().is_ok(), "SD conversion must succeed");
 }

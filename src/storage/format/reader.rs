@@ -3,7 +3,7 @@
 use crate::storage::StorageError;
 
 /// Maximum length of a single string or byte slice inside a store payload.
-const MAX_FIELD_LEN: usize = 1024 * 1024;
+pub const MAX_FIELD_LEN: usize = 1024 * 1024;
 
 /// Sequential bounds-checked reader over a little-endian binary slice.
 pub struct Reader<'a> {

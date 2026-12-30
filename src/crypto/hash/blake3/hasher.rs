@@ -48,9 +48,11 @@ impl Blake3Hasher {
         let mut ctx = Self::new_internal(IV, DERIVE_KEY_CONTEXT);
         ctx.update(context.as_bytes());
         let mut key = ctx.finalize();
-        let words = words_from_le_bytes_32(&key);
+        let mut words = words_from_le_bytes_32(&key);
         key.zeroize();
-        Self::new_internal(words, DERIVE_KEY_MATERIAL)
+        let out = Self::new_internal(words, DERIVE_KEY_MATERIAL);
+        words.zeroize();
+        out
     }
 
     #[inline(always)]

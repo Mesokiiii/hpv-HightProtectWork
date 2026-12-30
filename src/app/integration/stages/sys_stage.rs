@@ -86,7 +86,7 @@ fn check_ipc_and_storage() -> Result<String, String> {
     let _ = std::fs::remove_file(&tmp);
     let store = ProfileStore::open(&tmp).map_err(|e| e.to_string())?;
     let mut ctrl = DaemonController::new_with_store(store, true);
-    let prof = ctrl.import_uri("vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?security=reality&sni=a.com&pbk=pk#S1")?;
+    let prof = ctrl.import_uri("vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?security=reality&sni=a.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#S1")?;
     let cfg_json = generate_xray_config(&prof, &AppSettings::default(), &[]).map_err(|e| e.to_string())?;
     if !cfg_json.contains("\"realitySettings\"") {
         return Err("Xray config missing realitySettings".into());

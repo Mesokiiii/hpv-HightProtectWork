@@ -51,8 +51,12 @@ impl<const N: usize> BufferPool<N> {
     }
 
     /// Allocates a buffer and copies `src` into it in one O(1) call.
+    /// Returns `None` if `src.len() > PACKET_BUF_CAP` or the pool is exhausted.
     #[inline]
     pub fn alloc_with_slice(&mut self, src: &[u8]) -> Option<u32> {
+        if src.len() > PACKET_BUF_CAP {
+            return None;
+        }
         let idx = self.alloc()?;
         self.slots[idx as usize].copy_from_slice(src);
         Some(idx)
@@ -71,7 +75,7 @@ impl<const N: usize> BufferPool<N> {
         }
         self.used_bits[word] &= !mask;
         let slot = &mut self.slots[idx as usize];
-        slot.len = 0;
+        slot.clear();
         slot.data[..4].copy_from_slice(&self.free_head.to_ne_bytes());
         self.free_head = idx;
         self.free_count += 1;

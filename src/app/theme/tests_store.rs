@@ -9,12 +9,15 @@ use crate::protocol::SubscriptionMeta;
 
 use super::asset_sandbox::{validate_asset_bytes, AssetKind};
 use super::builtins::{DEFAULT_CSS, OBSIDIAN_PQ_CSS, OBSIDIAN_PQ_SHIELD_SVG};
+use super::bundle::pack_signed_theme;
 use super::css_sandbox::sanitize_theme_css;
 use super::quota::{
     theme_id_for_subscription, validate_theme_id, ThemeError, MAX_ASSETS_PER_THEME,
-    MAX_ASSET_BYTES, MAX_CSS_BYTES,
+    MAX_ASSET_BYTES, MAX_CSS_BYTES, MAX_INSTALLED_THEMES,
 };
 use super::store::{parse_theme_uri, ThemeStore, CSP_ASSET};
+use super::tests::make_valid_png;
+use crate::crypto::signatures::ed25519::Ed25519Secret;
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -27,17 +30,8 @@ impl TempDir {
         Self(d)
     }
 }
-impl Drop for TempDir {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
-
-fn png_with_pad(pad: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(20 + pad);
-    v.extend_from_slice(b"\x89PNG\r\n\x1A\n");
-    v.resize(8 + pad, 0);
-    v.extend_from_slice(b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82");
-    v
-}
+impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+fn png_with_pad(pad: usize) -> Vec<u8> { make_valid_png(16, 16, &vec![b'x'; pad]) }
 
 #[test]
 fn builtins_pass_own_sandbox_and_serve_in_memory() {
@@ -108,8 +102,7 @@ fn symlink_escape_is_rejected_and_subscription_jails_are_isolated() {
     fs::write(&secret, b"TOP_SECRET").unwrap();
     store.install_theme(&sub_a, b":root{}", &[("logo.png", &png_with_pad(0))]).unwrap();
     let link = store.root_dir().unwrap().join(&sub_a).join("assets").join("leak.png");
-    #[cfg(unix)]
-    {
+    #[cfg(unix)] {
         std::os::unix::fs::symlink(&secret, &link).expect("create unix symlink");
         assert_eq!(store.resolve_request(&sub_a, "leak.png"), Err(ThemeError::SymlinkRejected));
     }
@@ -127,6 +120,16 @@ fn uri_parser_and_subscription_theme_url_header_sanitization() {
     assert_eq!(parse_theme_uri("https://hpw-theme.localhost/default/theme.css"), Ok(("default", "theme.css")));
     assert!(parse_theme_uri("https://evil.example/default/theme.css").is_err());
     assert!(parse_theme_uri("hpw-theme://default/theme.css?x=1").is_err());
+    assert!(parse_theme_uri("hpw-theme://default/../secret.txt").is_err());
+    assert!(parse_theme_uri("hpw-theme://default/evil.exe").is_err());
+    let sk = Ed25519Secret::from_seed(&[0x11; 32]);
+    assert!(matches!(pack_signed_theme("default", ":root{}", &[], &sk), Err(ThemeError::InvalidId(_))));
+    assert!(matches!(pack_signed_theme("obsidian-pq", ":root{}", &[], &sk), Err(ThemeError::InvalidId(_))));
+
+    let tmp = TempDir::new("gquota");
+    let store = ThemeStore::open(&tmp.0);
+    for i in 0..MAX_INSTALLED_THEMES { store.install_theme(&format!("t-{i}"), b":root{}", &[]).expect("install"); }
+    assert!(matches!(store.install_theme("t-overflow", b":root{}", &[]), Err(ThemeError::QuotaExceeded(_))));
 
     let ok = SubscriptionMeta::parse_from_headers([("Profile-Theme-Url", "HTTPS://cdn.example.org/t.json")]);
     assert_eq!(ok.theme_url.as_deref(), Some("https://cdn.example.org/t.json"));
@@ -134,10 +137,7 @@ fn uri_parser_and_subscription_theme_url_header_sanitization() {
     assert_eq!(x_ok.theme_url.as_deref(), Some("https://cdn.example.org/x.json"));
 
     let too_long = format!("https://cdn.example.org/{}", "a".repeat(500));
-    for bad in [
-        "http://insecure.example/t.json", "javascript:alert(1)", "https://evil.example/t\r\nX: 1",
-        "https://evil.example/t\0", "https://user:pass@evil.example/t.json", "€€€€€€€€€", too_long.as_str(),
-    ] {
+    for bad in ["http://insecure.example/t.json", "javascript:alert(1)", "https://evil.example/t\r\nX: 1", "https://evil.example/t\0", "https://user:pass@evil.example/t.json", "€€€€€€€€€", too_long.as_str()] {
         assert_eq!(SubscriptionMeta::parse_from_headers([("Profile-Theme-Url", bad)]).theme_url, None);
     }
 }

@@ -1,15 +1,25 @@
-//! Atomic journal filesystem I/O and cross-platform process liveness probes.
+//! Atomic, symlink/reparse-safe journal filesystem I/O.
 
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use super::pid_probe::is_pid_alive;
 use crate::os::net::OsNetError;
 
 /// On-disk crash-recovery network state journal filename inside `data_dir`.
 pub const JOURNAL_FILE_NAME: &str = "net_state.journal";
 
-const JOURNAL_TMP_NAME: &str = "net_state.journal.tmp";
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+const O_NOFOLLOW: i32 = 0x0100;
 
 /// Returns the canonical path to `net_state.journal` inside `data_dir`.
 #[inline]
@@ -17,115 +27,110 @@ pub fn journal_path(data_dir: &Path) -> PathBuf {
     data_dir.join(JOURNAL_FILE_NAME)
 }
 
-/// Atomically writes `bytes` to `net_state.journal` via `tmp` + `sync_all()` + `fs::rename`.
+#[cfg(windows)]
+fn reject_reparse_point(path: &Path) -> Result<(), OsNetError> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 => {
+            Err(OsNetError::InvalidInput("refusing to follow Windows reparse point for journal"))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(OsNetError::io("journal symlink_metadata", e)),
+    }
+}
+
+#[cfg(not(windows))]
+#[inline]
+fn reject_reparse_point(_path: &Path) -> Result<(), OsNetError> { Ok(()) }
+
+fn open_unique_tmp(data_dir: &Path, prefix: &str) -> Result<(PathBuf, fs::File), OsNetError> {
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let ns = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let tmp = data_dir.join(format!("{prefix}.{pid}.{seq}.{ns}.tmp"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(O_NOFOLLOW);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(OsNetError::io("journal create unique tmp", e)),
+        }
+    }
+    Err(OsNetError::io("journal create unique tmp", "exhausted unique temp attempts"))
+}
+
+/// Atomically writes `bytes` to `net_state.journal` via unique `create_new` tmp + `sync_all` + `rename` + dir `fsync`.
 pub(crate) fn write_atomic(data_dir: &Path, bytes: &[u8]) -> Result<PathBuf, OsNetError> {
     fs::create_dir_all(data_dir).map_err(|e| OsNetError::io("journal create_dir_all", e))?;
-    let tmp = data_dir.join(JOURNAL_TMP_NAME);
     let dst = journal_path(data_dir);
-    {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .map_err(|e| OsNetError::io("journal open tmp", e))?;
-        file.write_all(bytes)
-            .map_err(|e| OsNetError::io("journal write tmp", e))?;
-        file.sync_all()
-            .map_err(|e| OsNetError::io("journal sync_all", e))?;
+    reject_reparse_point(&dst)?;
+    let (tmp, mut file) = open_unique_tmp(data_dir, JOURNAL_FILE_NAME)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(OsNetError::io("journal write/sync tmp", e));
     }
+    drop(file);
+    reject_reparse_point(&dst)?;
     if let Err(e) = fs::rename(&tmp, &dst) {
         let _ = fs::remove_file(&tmp);
         return Err(OsNetError::io("journal rename", e));
     }
+    #[cfg(unix)]
+    fs::File::open(data_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| OsNetError::io("journal fsync dir", e))?;
     Ok(dst)
 }
 
-/// Reads raw bytes from `net_state.journal`, returning `Ok(None)` if the file does not exist.
+/// Reads raw bytes from `net_state.journal`, refusing symlinks/reparse points; `Ok(None)` if absent.
 pub(crate) fn read_file(data_dir: &Path) -> Result<Option<Vec<u8>>, OsNetError> {
-    match fs::read(journal_path(data_dir)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(OsNetError::io("journal read", e)),
+    let dst = journal_path(data_dir);
+    reject_reparse_point(&dst)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
     }
+    let mut file = match opts.open(&dst) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(OsNetError::io("journal read open", e)),
+    };
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).map_err(|e| OsNetError::io("journal read", e))?;
+    Ok(Some(buf))
+}
+
+/// Preserves a corrupt journal under a unique `.corrupt.*` filename before cleanup.
+pub(crate) fn backup_corrupt_journal(data_dir: &Path) -> Result<PathBuf, OsNetError> {
+    let bytes = read_file(data_dir)?.unwrap_or_default();
+    let (backup, mut file) = open_unique_tmp(data_dir, "net_state.journal.corrupt")?;
+    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&backup);
+        return Err(OsNetError::io("journal backup write", e));
+    }
+    Ok(backup)
 }
 
 /// Idempotently removes `net_state.journal` if present.
 pub(crate) fn remove_file(data_dir: &Path) -> Result<(), OsNetError> {
-    match fs::remove_file(journal_path(data_dir)) {
+    let dst = journal_path(data_dir);
+    reject_reparse_point(&dst)?;
+    match fs::remove_file(&dst) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(OsNetError::io("journal remove", e)),
     }
-}
-
-/// Returns `true` if process `pid` is currently alive on this host.
-pub fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    is_pid_alive_os(pid)
-}
-
-#[cfg(windows)]
-fn is_pid_alive_os(pid: u32) -> bool {
-    use crate::os::win32::ffi::constants::{
-        ERROR_ACCESS_DENIED, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use crate::os::win32::ffi::kernel32::{CloseHandle, GetLastError, OpenProcess};
-    use crate::os::win32::ffi::types::{BOOL, DWORD, HANDLE};
-
-    const STILL_ACTIVE: DWORD = 259;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetExitCodeProcess(h_process: HANDLE, lp_exit_code: *mut DWORD) -> BOOL;
-    }
-
-    // SAFETY: `OpenProcess` probes process existence; handle is always closed below.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        // SAFETY: `GetLastError` reads thread-local TEB status with no preconditions.
-        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
-    }
-    let mut exit_code: DWORD = 0;
-    // SAFETY: `handle` is valid and `exit_code` is a valid aligned out-pointer.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-    // SAFETY: `handle` is non-null and exclusively owned by this function.
-    unsafe {
-        let _ = CloseHandle(handle);
-    }
-    ok != 0 && exit_code == STILL_ACTIVE
-}
-
-#[cfg(target_os = "linux")]
-fn is_pid_alive_os(pid: u32) -> bool {
-    const EPERM: i32 = 1;
-    const ESRCH: i32 = 3;
-
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-
-    let Ok(signed_pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: `kill(pid, 0)` with `pid >= 1` checks process existence without sending a signal.
-    let rc = unsafe { kill(signed_pid, 0) };
-    if rc == 0 {
-        return true;
-    }
-    match io::Error::last_os_error().raw_os_error() {
-        Some(EPERM) => true,
-        Some(ESRCH) => false,
-        _ => false,
-    }
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn is_pid_alive_os(_pid: u32) -> bool {
-    false
 }

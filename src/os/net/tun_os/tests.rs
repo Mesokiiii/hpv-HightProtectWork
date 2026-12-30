@@ -1,7 +1,7 @@
 //! Pure offline unit tests for `os::net::tun_os` (zero live OS route mutations).
 
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
@@ -58,6 +58,9 @@ fn extract_hosts_multi_outbound_balancer_dedup() {
         extract_profile_hosts(&profile),
         vec!["Node-A.example.com", "198.51.100.10", "203.0.113.7", "2001:db8::9"]
     );
+    let mut bad = ServerProfile::new(ProxyKind::XrayJson, "::1".into(), 0);
+    bad.push_extra("xray_json", r#"{"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"::"},{"address":"127.0.0.1"},{"address":"[2001:db8::1"}]}}]}"#);
+    assert!(extract_profile_hosts(&bad).is_empty());
 }
 
 #[test]
@@ -74,10 +77,9 @@ fn public_ip_filters_cgnat_reserved_and_ipv6_specials() {
     for ok in [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(100, 63, 255, 1), Ipv4Addr::new(198, 51, 100, 10)] {
         assert!(is_public_ipv4(ok), "must allow {ok}");
     }
-    assert!(!is_public_ipv6(Ipv6Addr::LOCALHOST));
-    assert!(!is_public_ipv6("fc00::1".parse().unwrap()));
-    assert!(!is_public_ipv6("fe80::1".parse().unwrap()));
-    assert!(!is_public_ipv6("ff02::fb".parse().unwrap()));
+    for bad6 in ["::1", "fc00::1", "fe80::1", "ff02::fb", "64:ff9b::1.2.3.4", "64:ff9b:1::1", "100::1", "2001::1", "2001:10::1", "2001:20::1", "2002:c000:0201::1"] {
+        assert!(!is_public_ipv6(bad6.parse().unwrap()), "must reject {bad6}");
+    }
     assert!(is_public_ipv6("2606:4700:4700::1111".parse().unwrap()));
 }
 
@@ -109,6 +111,7 @@ fn resolve_profile_ips_returns_both_v4_and_v6_public_only() {
 #[test]
 fn bypass_rejects_zero_gw_and_zero_if_alias_is_none() {
     assert!(add_bypass_routes(&[Ipv4Addr::new(1, 1, 1, 1)], [0, 0, 0, 0], 1).is_err());
+    assert!(super::wait_for_tun_interface_luid("../evil", std::time::Duration::from_millis(1)).is_err());
     assert_eq!(resolve_interface_alias(0), None);
 }
 

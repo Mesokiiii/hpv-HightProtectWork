@@ -15,8 +15,8 @@ use new_hpw::storage::config_gen::{
 };
 use new_hpw::storage::AppSettings;
 
-const URI_A: &str = "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&sni=example.com&pbk=test-pubkey-1234567890#srv-a";
-const URI_B: &str = "vless://22222222-2222-2222-2222-222222222222@203.0.113.20:443?security=reality&sni=example.org&pbk=test-pubkey-0987654321#srv-b";
+const URI_A: &str = "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&sni=example.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#srv-a";
+const URI_B: &str = "vless://22222222-2222-2222-2222-222222222222@203.0.113.20:443?security=reality&sni=example.org&pbk=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB#srv-b";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("newhpw_tun_it_{tag}_{}", std::process::id()));
@@ -64,7 +64,7 @@ fn socks_inbound_includes_loopback_udp_ip() {
     assert!(vless_cfg.contains("\"udp\":true"), "missing udp:true in {vless_cfg}");
     assert!(vless_cfg.contains("\"ip\":\"127.0.0.1\""), "missing loopback udp ip in {vless_cfg}");
 
-    let raw = r#"{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"198.51.100.10","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111","encryption":"none"}]}]}}]}"#;
+    let raw = r#"{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"1.1.1.1","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111","encryption":"none"}]}]}}]}"#;
     let xj = xray_json_profile("xray-json", raw);
     let sanitized = sanitize_xray_json_profile(&xj, &settings, &[], "warning")
         .expect("sanitize xray_json");

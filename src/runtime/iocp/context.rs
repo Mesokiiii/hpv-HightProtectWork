@@ -25,7 +25,7 @@ pub enum IoOp {
 /// when `GetQueuedCompletionStatus` yields `*mut OVERLAPPED`, [`IoContext::from_overlapped_ptr`]
 /// recovers `*mut IoContext` in O(1) via a zero-cost offset-0 pointer cast.
 #[repr(C, align(64))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct IoContext {
     pub overlapped: OVERLAPPED,
     pub conn_id: u32,

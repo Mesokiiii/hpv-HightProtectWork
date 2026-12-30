@@ -1,33 +1,27 @@
-//! Cache-line aligned lock-free SCM `ServiceController`.
+//! Serialized SCM `ServiceController` lifecycle manager.
 
-#[cfg(windows)]
-use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 pub use super::state::{ServiceControl, ServiceState};
 
+#[cfg(windows)]
+use super::scm_ffi::SetServiceStatus;
 use super::scm_ffi::{
     ERROR_CALL_NOT_IMPLEMENTED, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_STATUS,
     SERVICE_STATUS_HANDLE, SERVICE_WIN32_OWN_PROCESS,
 };
-#[cfg(windows)]
-use super::scm_ffi::{
-    ERROR_SERVICE_DOES_NOT_EXIST, LPHANDLER_FUNCTION_EX, OpenSCManagerW, OpenServiceW,
-    RegisterServiceCtrlHandlerExW, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, ScHandle,
-    SetServiceStatus,
-};
 use crate::os::net::{validate_win32_str, OsNetError, OsNetResult};
 use crate::os::win32::ffi::constants::ERROR_SUCCESS;
-#[cfg(windows)]
-use crate::os::win32::ffi::types::{to_wide_null, LPVOID};
 
 /// Thread-safe SCM service lifecycle controller (works standalone and under Windows SCM).
-#[repr(C, align(64))]
+#[repr(align(64))]
 pub struct ServiceController {
     state: AtomicU8,
     stop_requested: AtomicBool,
     checkpoint: AtomicU32,
-    status_handle: AtomicUsize,
+    pub(super) status_handle: AtomicUsize,
+    transition_lock: Mutex<()>,
     service_name: String,
 }
 
@@ -41,6 +35,7 @@ impl ServiceController {
             stop_requested: AtomicBool::new(false),
             checkpoint: AtomicU32::new(0),
             status_handle: AtomicUsize::new(0),
+            transition_lock: Mutex::new(()),
             service_name: name,
         })
     }
@@ -77,25 +72,26 @@ impl ServiceController {
         }
     }
 
-    /// Atomically validates & applies a `ServiceState` transition and reports to SCM if registered.
+    /// Atomically serializes validation, checkpoint advance, `SetServiceStatus`, and state update.
     pub fn transition(&self, next: ServiceState, wait_hint_ms: u32, exit_code: u32) -> OsNetResult<()> {
+        let _guard = self.transition_lock.lock().unwrap_or_else(|e| e.into_inner());
         let cur = self.state();
         if !cur.can_transition_to(next) {
             return Err(OsNetError::InvalidState("illegal service lifecycle transition"));
         }
-        self.state
-            .compare_exchange(cur as u8, next as u8, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| OsNetError::InvalidState("concurrent service state transition"))?;
-        if next == ServiceState::Starting {
-            self.stop_requested.store(false, Ordering::Release);
-        }
+        let prev_cp = self.checkpoint.load(Ordering::Relaxed);
         let status = self.build_status(next, wait_hint_ms, exit_code);
         let raw_handle = self.status_handle.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE;
         #[cfg(windows)]
         if !raw_handle.is_null() && unsafe { SetServiceStatus(raw_handle, &status) } == 0 {
+            self.checkpoint.store(prev_cp, Ordering::Relaxed);
             return Err(OsNetError::last_error("SetServiceStatus"));
         }
-        let _ = (status, raw_handle);
+        let _ = (prev_cp, status, raw_handle);
+        if next == ServiceState::Starting {
+            self.stop_requested.store(false, Ordering::Release);
+        }
+        self.state.store(next as u8, Ordering::Release);
         Ok(())
     }
 
@@ -118,33 +114,5 @@ impl ServiceController {
             ServiceControl::Interrogate => ERROR_SUCCESS,
             ServiceControl::Unknown(_) => ERROR_CALL_NOT_IMPLEMENTED,
         }
-    }
-
-    /// Registers `handler` with the live Windows SCM for this service name.
-    /// # Safety
-    /// `context` must remain valid for all SCM callbacks while the service is registered.
-    #[cfg(windows)]
-    pub unsafe fn register_handler(&self, handler: LPHANDLER_FUNCTION_EX, context: LPVOID) -> OsNetResult<()> {
-        let wide = to_wide_null(&self.service_name);
-        let handle = unsafe { RegisterServiceCtrlHandlerExW(wide.as_ptr(), handler, context) };
-        if handle.is_null() {
-            return Err(OsNetError::last_error("RegisterServiceCtrlHandlerExW"));
-        }
-        self.status_handle.store(handle as usize, Ordering::Release);
-        Ok(())
-    }
-
-    /// Read-only SCM query checking whether this service is registered on the host.
-    #[cfg(windows)]
-    pub fn query_service_exists(&self) -> OsNetResult<bool> {
-        let scm = ScHandle::from_raw(unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) })
-            .ok_or_else(|| OsNetError::last_error("OpenSCManagerW"))?;
-        let wide = to_wide_null(&self.service_name);
-        let svc = unsafe { OpenServiceW(scm.raw(), wide.as_ptr(), SERVICE_QUERY_STATUS) };
-        if ScHandle::from_raw(svc).is_some() {
-            return Ok(true);
-        }
-        let err = OsNetError::last_error("OpenServiceW");
-        if err.win32_code() == Some(ERROR_SERVICE_DOES_NOT_EXIST) { Ok(false) } else { Err(err) }
     }
 }

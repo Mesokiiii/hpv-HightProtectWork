@@ -1,6 +1,6 @@
 //! Mandatory PQ Hybrid Signature + constant-time dual-hash (SHA3-512 + BLAKE3) verification.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
@@ -11,14 +11,17 @@ use crate::updater::error::UpdateError;
 use crate::updater::manifest::codec::MAX_MANIFEST_BYTES;
 use crate::updater::manifest::format::{ReleaseAsset, ReleaseManifest, SemVer};
 
-/// L1d-friendly stack streaming chunk size for disk asset dual-hashing.
 const STREAM_CHUNK_BYTES: usize = 16 * 1024;
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "android"), any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0x0000_8000;
+#[cfg(all(unix, any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "powerpc", target_arch = "powerpc64")))]
+const O_NOFOLLOW: i32 = 0x0002_0000;
+#[cfg(all(unix, any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+const O_NOFOLLOW: i32 = 0x0000_0100;
 
 /// Verifies a canonical release manifest with mandatory Hybrid Ed25519 + WOTS+/Merkle PQ
 /// signature AND strict anti-downgrade SemVer enforcement.
-///
-/// Follows the Cryptographic Doom Principle: verifies BOTH signatures BEFORE parsing
-/// untrusted manifest bytes.
 pub fn verify_manifest(
     canonical_bytes: &[u8],
     sig: &HybridSignature,
@@ -53,34 +56,22 @@ pub fn compute_asset_digests(data: &[u8]) -> ([u8; 64], [u8; 32]) {
 }
 
 /// Verifies exact asset length AND constant-time dual hashes (SHA3-512 + BLAKE3).
-///
-/// Both cryptographic digests are unconditionally computed and compared in constant time
-/// via [`ct_eq_slice`] before returning.
 pub fn verify_asset_bytes(data: &[u8], expected: &ReleaseAsset) -> Result<(), UpdateError> {
     expected.validate()?;
     let actual = data.len() as u64;
     if actual != expected.size {
-        return Err(UpdateError::SizeMismatch {
-            expected: expected.size,
-            actual,
-        });
+        return Err(UpdateError::SizeMismatch { expected: expected.size, actual });
     }
-    let got_sha3 = sha3_512(data);
-    let got_blake3 = blake3_hash(data);
-    compare_dual_hashes(&got_sha3, &expected.sha3_512, &got_blake3, &expected.blake3)
+    compare_dual_hashes(&sha3_512(data), &expected.sha3_512, &blake3_hash(data), &expected.blake3)
 }
 
-/// Streams a staged file from disk in cache-friendly chunks, verifying exact length and
-/// constant-time SHA3-512 + BLAKE3 digests in a single zero-allocation pass.
+/// Opens a regular file without following symlinks (`O_NOFOLLOW` on Unix) and streams
+/// constant-time SHA3-512 + BLAKE3 verification in a single pass.
 pub fn verify_asset_file(path: &Path, expected: &ReleaseAsset) -> Result<(), UpdateError> {
     expected.validate()?;
-    let mut file = File::open(path)?;
-    let meta_len = file.metadata()?.len();
+    let (mut file, meta_len) = open_regular_nofollow(path)?;
     if meta_len != expected.size {
-        return Err(UpdateError::SizeMismatch {
-            expected: expected.size,
-            actual: meta_len,
-        });
+        return Err(UpdateError::SizeMismatch { expected: expected.size, actual: meta_len });
     }
     let mut sha3 = Sha3_512::new();
     let mut b3 = Blake3Hasher::new();
@@ -88,9 +79,7 @@ pub fn verify_asset_file(path: &Path, expected: &ReleaseAsset) -> Result<(), Upd
     let mut total_read = 0u64;
     loop {
         let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
+        if n == 0 { break; }
         let chunk = &buf[..n];
         sha3.update(chunk);
         b3.update(chunk);
@@ -98,21 +87,43 @@ pub fn verify_asset_file(path: &Path, expected: &ReleaseAsset) -> Result<(), Upd
             .checked_add(n as u64)
             .ok_or(UpdateError::InvalidAsset("streamed size overflow"))?;
         if total_read > expected.size {
-            return Err(UpdateError::SizeMismatch {
-                expected: expected.size,
-                actual: total_read,
-            });
+            return Err(UpdateError::SizeMismatch { expected: expected.size, actual: total_read });
         }
     }
     if total_read != expected.size {
-        return Err(UpdateError::SizeMismatch {
-            expected: expected.size,
-            actual: total_read,
-        });
+        return Err(UpdateError::SizeMismatch { expected: expected.size, actual: total_read });
     }
-    let got_sha3 = sha3.finalize();
-    let got_blake3 = b3.finalize();
-    compare_dual_hashes(&got_sha3, &expected.sha3_512, &got_blake3, &expected.blake3)
+    compare_dual_hashes(&sha3.finalize(), &expected.sha3_512, &b3.finalize(), &expected.blake3)
+}
+
+fn open_regular_nofollow(path: &Path) -> Result<(File, u64), UpdateError> {
+    let pre = fs::symlink_metadata(path)?;
+    if !pre.file_type().is_file() {
+        return Err(UpdateError::InvalidAsset("asset path is symlink or non-regular file"));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(unix, any(
+        all(any(target_os = "linux", target_os = "android"), any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "powerpc", target_arch = "powerpc64")),
+        any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"),
+    )))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts.open(path)?;
+    let post = file.metadata()?;
+    if !post.file_type().is_file() {
+        return Err(UpdateError::InvalidAsset("opened asset is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(UpdateError::InvalidAsset("asset file changed during open"));
+        }
+    }
+    Ok((file, post.len()))
 }
 
 #[inline]

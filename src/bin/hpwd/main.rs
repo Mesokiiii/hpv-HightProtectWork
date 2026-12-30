@@ -118,7 +118,9 @@ fn run_accept_loop<S: Read + Write + Send + 'static, A: FnMut() -> Result<(S, u3
         Arc::new(Mutex::new(svc)), Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)), Arc::new(wake),
     );
-    let _watchdog = crate::watchdog::WatchdogGuard::spawn(Arc::clone(&shared));
+    let _watchdog = crate::watchdog::WatchdogGuard::spawn_with_wake(
+        Arc::clone(&shared), Arc::clone(&shutdown), Arc::clone(&wake) as Arc<dyn Fn() + Send + Sync>,
+    );
     let _ = trim_working_set();
     while !shutdown.load(Ordering::Acquire) && !is_shutdown_signaled() {
         match accept() {

@@ -3,21 +3,22 @@
 use crate::ipc::wire::json_mini::JsonVal;
 use crate::ipc::IpcError;
 
-use super::schema::{obj_cmd, validate_field, IpcCommand};
+use super::schema::{obj_cmd, IpcCommand};
+use super::schema_validate::{has_unsafe_ctrl, validate_field, validate_id_field};
 
 /// Maximum permitted byte length for imported proxy URIs (`ImportUri`).
 pub const MAX_URI_LEN: usize = 8192;
 
-/// Validates a URI string field (`1..=8192` bytes, no ASCII control characters).
+/// Validates a URI string field (`1..=8192` bytes, no control/C1/bidi characters).
 pub fn validate_uri_field(name: &str, s: &str) -> Result<String, IpcError> {
     if s.is_empty() || s.len() > MAX_URI_LEN {
         return Err(IpcError::InvalidSchema(format!(
             "field '{name}' length must be 1..={MAX_URI_LEN}"
         )));
     }
-    if s.bytes().any(|b| b < 0x20 || b == 0x7F) {
+    if has_unsafe_ctrl(s) {
         return Err(IpcError::InvalidSchema(format!(
-            "field '{name}' contains control characters"
+            "field '{name}' contains control or bidi chars"
         )));
     }
     Ok(s.to_owned())
@@ -63,22 +64,22 @@ pub(super) fn v2_cmd_from_json(cmd: &str, val: &JsonVal) -> Result<IpcCommand, I
             uri: validate_uri_field("uri", val.req_str("uri")?)?,
         }),
         "delete_profile" => Ok(IpcCommand::DeleteProfile {
-            profile_id: validate_field("profile_id", val.req_str("profile_id")?)?,
+            profile_id: validate_id_field("profile_id", val.req_str("profile_id")?)?,
         }),
         "net_heal" => Ok(IpcCommand::NetHeal {
             dry_run: val.req_bool("dry_run")?,
         }),
         "list_themes" => Ok(IpcCommand::ListThemes),
         "set_active_theme" => Ok(IpcCommand::SetActiveTheme {
-            theme_id: validate_field("theme_id", val.req_str("theme_id")?)?,
+            theme_id: validate_id_field("theme_id", val.req_str("theme_id")?)?,
         }),
         "update_status" => Ok(IpcCommand::UpdateStatus),
         "list_subscriptions" => Ok(IpcCommand::ListSubscriptions),
         "import_sub" => {
             let url = validate_uri_field("url", val.req_str("url")?)?;
             let hwid = match val.opt_str("hwid")? {
-                Some(s) if !s.is_empty() => Some(validate_field("hwid", &s)?),
-                Some(_) | None => None,
+                Some(s) => Some(validate_field("hwid", &s)?),
+                None => None,
             };
             Ok(IpcCommand::ImportSub { url, hwid })
         }

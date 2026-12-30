@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
+import os
+import re
 import struct
+import sys
 import time
-from typing import Optional, Sequence
+from pathlib import Path
+from typing import Optional, Sequence, Union
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
@@ -31,11 +37,80 @@ SIG_DOM = b"HPW-CRYPT1-V1"
 KDF_DOM = b"HPW-CRYPT1-KDF-V1"
 PROVIDER_WRITABLE_MASK = 0xFFFF_FFFF
 MAX_PLAIN = 16 * 1024
+MAX_URI_LEN = 24 * 1024
+MAX_MIRRORS = 4
+_CTRL_OR_WS_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 # Client Tier A Epoch-1 X25519 public key (derived from `src/protocol/partner/client_keys.rs`).
 EPOCH_1_CLIENT_X25519_PK = bytes.fromhex(
     "80298a33de01edee3263e4679d33e19f84e833222a16ecfb756c5dc3511ebe79"
 )
+
+BytesOrHex = Union[bytes, bytearray, memoryview, str]
+
+
+def _is_non_public_ip(addr: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NET:
+        return True
+    return False
+
+
+def _validate_public_https_url(value: str, label: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty https:// URL")
+    if _CTRL_OR_WS_RE.search(value):
+        raise ValueError(f"{label} must not contain control characters or whitespace")
+    if not value.lower().startswith("https://"):
+        raise ValueError(f"{label} must use https:// scheme")
+    parsed = urlsplit(value)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(f"{label} must use https:// scheme")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{label} must not embed URL credentials")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError(f"{label} must include a hostname")
+    try:
+        addr = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        if (
+            host == "localhost"
+            or host.endswith(".localhost")
+            or host.endswith(".local")
+            or host.endswith(".internal")
+            or "." not in host
+        ):
+            raise ValueError(f"{label} must use a public hostname")
+    else:
+        if _is_non_public_ip(addr):
+            raise ValueError(f"{label} must not target a private/local IP address")
+
+
+def _to_fixed_bytes(value: BytesOrHex, expected_len: int, label: str) -> bytes:
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+    elif isinstance(value, str):
+        clean = value.strip().removeprefix("0x").removeprefix("0X")
+        if len(clean) != expected_len * 2:
+            raise ValueError(f"{label} must be {expected_len} bytes ({expected_len * 2} hex chars)")
+        raw = bytes.fromhex(clean)
+    else:
+        raise ValueError(f"{label} must be {expected_len} bytes or hex string")
+    if len(raw) != expected_len:
+        raise ValueError(f"{label} must be exactly {expected_len} bytes")
+    return raw
 
 
 def _put_str(buf: bytearray, s: str) -> None:
@@ -52,13 +127,19 @@ def _encode_plain(
     invite_token: Optional[str] = None,
     provider_id: Optional[str] = None,
     profile_title: Optional[str] = None,
-    theme_blake3: Optional[bytes] = None,
-    routing_blake3: Optional[bytes] = None,
+    theme_blake3: Optional[BytesOrHex] = None,
+    routing_blake3: Optional[BytesOrHex] = None,
     manifest_url: Optional[str] = None,
-    hwid_salt: Optional[bytes] = None,
+    hwid_salt: Optional[BytesOrHex] = None,
 ) -> bytes:
-    if len(mirrors) > 255:
-        raise ValueError("too many mirrors (max 255)")
+    _validate_public_https_url(primary_url, "primary_url")
+    if len(mirrors) > MAX_MIRRORS:
+        raise ValueError(f"too many mirrors (max {MAX_MIRRORS})")
+    for idx, m in enumerate(mirrors):
+        _validate_public_https_url(m, f"mirrors[{idx}]")
+    if manifest_url is not None:
+        _validate_public_https_url(manifest_url, "manifest_url")
+
     buf = bytearray()
     _put_str(buf, primary_url)
     buf.append(len(mirrors))
@@ -80,15 +161,11 @@ def _encode_plain(
             _put_str(buf, opt_s)
     for opt_32 in (theme_blake3, routing_blake3):
         if opt_32 is not None:
-            if len(opt_32) != 32:
-                raise ValueError("BLAKE3 hash must be exactly 32 bytes")
-            buf += opt_32
+            buf += _to_fixed_bytes(opt_32, 32, "BLAKE3 hash")
     if manifest_url is not None:
         _put_str(buf, manifest_url)
     if hwid_salt is not None:
-        if len(hwid_salt) != 16:
-            raise ValueError("hwid_salt must be exactly 16 bytes")
-        buf += hwid_salt
+        buf += _to_fixed_bytes(hwid_salt, 16, "hwid_salt")
     if len(buf) > MAX_PLAIN:
         raise ValueError("crypt1 plaintext exceeds 16 KiB")
     return bytes(buf)
@@ -104,10 +181,10 @@ def seal_crypt1(
     invite_token: Optional[str] = None,
     provider_id: Optional[str] = None,
     profile_title: Optional[str] = None,
-    theme_blake3: Optional[bytes] = None,
-    routing_blake3: Optional[bytes] = None,
+    theme_blake3: Optional[BytesOrHex] = None,
+    routing_blake3: Optional[BytesOrHex] = None,
     manifest_url: Optional[str] = None,
-    hwid_salt: Optional[bytes] = None,
+    hwid_salt: Optional[BytesOrHex] = None,
     inline_pk: bool = True,
     epoch: int = CLIENT_LINK_EPOCH,
     recipient_x25519_pk: bytes = EPOCH_1_CLIENT_X25519_PK,
@@ -117,6 +194,16 @@ def seal_crypt1(
         raise ValueError("epoch must be an integer in 0..=65535")
     if isinstance(expires_at, bool) or not isinstance(expires_at, int) or not (0 <= expires_at <= 0xFFFF_FFFF_FFFF_FFFF):
         raise ValueError("expires_at must be an integer in 0..=2^64-1")
+    if (
+        isinstance(policy_mask, bool)
+        or not isinstance(policy_mask, int)
+        or not (0 <= policy_mask <= PROVIDER_WRITABLE_MASK)
+    ):
+        raise ValueError("policy_mask must fit in uint32 (bits >= 2^32 are reserved for client provenance)")
+    if not isinstance(recipient_x25519_pk, (bytes, bytearray, memoryview)) or len(recipient_x25519_pk) != 32:
+        raise ValueError("recipient_x25519_pk must be exactly 32 bytes")
+    rcpt_pk = bytes(recipient_x25519_pk)
+
     clean_hex = provider_seed_hex.strip().removeprefix("0x").removeprefix("0X")
     if len(clean_hex) != 64:
         raise ValueError("provider_seed_hex must be exactly 64 hex chars (32 bytes)")
@@ -132,37 +219,49 @@ def seal_crypt1(
     )
     eph_sk = X25519PrivateKey.generate()
     eph_pk = eph_sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    ss = eph_sk.exchange(X25519PublicKey.from_public_bytes(recipient_x25519_pk))
+    ss = eph_sk.exchange(X25519PublicKey.from_public_bytes(rcpt_pk))
     if ss == b"\x00" * 32:
         raise ValueError("low-order X25519 shared secret rejected")
 
     vf = VER_1 | (FLAG_INLINE_PK if inline_pk else 0)
     hdr = bytearray()
     hdr.append(vf)
-    hdr += struct.pack("<HQI", epoch, expires_at, policy_mask & PROVIDER_WRITABLE_MASK)
+    hdr += struct.pack("<HQI", epoch, expires_at, policy_mask)
     hdr += eph_pk
     if inline_pk:
         hdr += ed_pk
     hdr_bytes = bytes(hdr)
 
-    kdf = hashlib.sha3_512(KDF_DOM + ss + hdr_bytes + recipient_x25519_pk).digest()
+    kdf = hashlib.sha3_512(KDF_DOM + ss + hdr_bytes + rcpt_pk).digest()
     key, nonce = kdf[:32], kdf[32:44]
     ct_and_tag = ChaCha20Poly1305(key).encrypt(nonce, plain, hdr_bytes)
 
     body = hdr_bytes + ct_and_tag
     sig = ed_sk.sign(SIG_DOM + body)
     token = base64.urlsafe_b64encode(body + sig).rstrip(b"=").decode("ascii")
-    return f"{CRYPT1_PREFIX}{token}"
+    uri = f"{CRYPT1_PREFIX}{token}"
+    if len(uri) > MAX_URI_LEN:
+        raise ValueError("crypt1 URI exceeds 24 KiB")
+    return uri
 
 
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="Mint a newhpw://crypt1/ URI")
-    ap.add_argument("--key-hex", required=True, help="64-char Ed25519 seed hex")
-    ap.add_argument("--url", required=True, help="Primary HTTPS subscription URL")
-    ap.add_argument("--mirror", action="append", default=[], help="Failover mirror URL")
-    ap.add_argument("--policy", default="0", help="Policy bitmask (dec or 0x hex)")
+    ap = argparse.ArgumentParser(
+        description="Mint a newhpw://crypt1/ URI (prefer --key-file or HPW_PARTNER_KEY_HEX)"
+    )
+    key_group = ap.add_mutually_exclusive_group()
+    key_group.add_argument("--key-file", default=None, help="Path to file containing 64-char Ed25519 seed hex")
+    key_group.add_argument(
+        "--key-hex",
+        default=None,
+        help="DISCOURAGED (visible in argv/history): 64-char Ed25519 seed hex",
+    )
+    ap.add_argument("--url", required=True, help="Primary public HTTPS subscription URL")
+    ap.add_argument("--mirror", action="append", default=[], help="Failover public HTTPS mirror URL (max 4)")
+    ap.add_argument("--manifest-url", default=None, help="Optional public HTTPS manifest URL")
+    ap.add_argument("--policy", default="0", help="Policy bitmask (dec or 0x hex, 0..=0xffffffff)")
     ap.add_argument("--expire-secs", type=int, default=86400, help="TTL seconds (0=never)")
     ap.add_argument("--title", default=None)
     ap.add_argument("--provider-id", default=None)
@@ -170,11 +269,25 @@ if __name__ == "__main__":
     ap.add_argument("--no-inline-pk", action="store_true")
     ns = ap.parse_args()
 
+    if ns.key_file is not None:
+        seed_hex = Path(ns.key_file).read_text(encoding="utf-8").strip()
+    elif ns.key_hex is not None:
+        print(
+            "WARNING: Passing --key-hex via CLI argv exposes it to process listings and shell history; "
+            "use --key-file or HPW_PARTNER_KEY_HEX instead.",
+            file=sys.stderr,
+        )
+        seed_hex = ns.key_hex
+    elif os.environ.get("HPW_PARTNER_KEY_HEX"):
+        seed_hex = os.environ["HPW_PARTNER_KEY_HEX"].strip()
+    else:
+        ap.error("Provide --key-file <path> or set HPW_PARTNER_KEY_HEX environment variable")
+
     if ns.expire_secs < 0:
         ap.error("--expire-secs must be >= 0")
     exp = 0 if ns.expire_secs == 0 else int(time.time()) + ns.expire_secs
     uri = seal_crypt1(
-        ns.key_hex,
+        seed_hex,
         ns.url,
         mirrors=ns.mirror,
         policy_mask=int(ns.policy, 0),
@@ -182,6 +295,7 @@ if __name__ == "__main__":
         profile_title=ns.title,
         provider_id=ns.provider_id,
         invite_token=ns.invite,
+        manifest_url=ns.manifest_url,
         inline_pk=not ns.no_inline_pk,
     )
     print(uri)

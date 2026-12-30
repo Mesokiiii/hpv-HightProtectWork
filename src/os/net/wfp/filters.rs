@@ -31,7 +31,7 @@ pub enum WfpRuleKind {
     AllowRemoteIp { ip: IpAddr, prefix_len: u8, port: Option<u16>, proto: Option<u8>, direction: WfpDirection },
     AllowApp { exe_path: PathBuf, ip_version: WfpIpVersion, remote_cidr: Option<(IpAddr, u8)>, direction: WfpDirection },
     AllowDhcp { ip_version: WfpIpVersion, direction: WfpDirection, remote_cidr: Option<(IpAddr, u8)> },
-    AllowIcmpv6Ndp { icmp_type: u16, direction: WfpDirection },
+    AllowIcmpv6Ndp { icmp_type: u16, direction: WfpDirection, remote_cidr: Option<(IpAddr, u8)> },
     BlockDnsLeak { ip_version: WfpIpVersion, proto: u8, port: u16 },
     BlockAllEgress { ip_version: WfpIpVersion, direction: WfpDirection },
 }
@@ -113,8 +113,11 @@ impl WfpRuleSpec {
                 validate_opt_cidr(*ip_version, *remote_cidr)
             }
             WfpRuleKind::AllowDhcp { ip_version, remote_cidr, .. } => validate_opt_cidr(*ip_version, *remote_cidr),
-            WfpRuleKind::AllowIcmpv6Ndp { icmp_type, .. } if !matches!(icmp_type, 133..=136) => {
-                Err(OsNetError::InvalidInput("ICMPv6 NDP type must be in 133..=136 (137 Redirect blocked)"))
+            WfpRuleKind::AllowIcmpv6Ndp { icmp_type, remote_cidr, .. } => {
+                if !matches!(icmp_type, 133..=136) {
+                    return Err(OsNetError::InvalidInput("ICMPv6 NDP type must be in 133..=136 (137 Redirect blocked)"));
+                }
+                validate_opt_cidr(WfpIpVersion::V6, *remote_cidr)
             }
             WfpRuleKind::BlockDnsLeak { port: 0, .. } => Err(OsNetError::InvalidInput("DNS leak port must be non-zero")),
             _ => Ok(()),

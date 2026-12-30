@@ -10,6 +10,9 @@ use super::types::{
 };
 use crate::os::win32::ffi::types::{GUID, LPVOID};
 
+/// Prevents lower-priority sublayers from overriding this filter's terminating action.
+pub const FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT: u32 = 0x0000_0002;
+
 /// Tagged union payload for `FWP_VALUE0`.
 #[repr(C)]
 #[derive(Clone, Copy)]

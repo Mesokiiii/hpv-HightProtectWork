@@ -2,6 +2,8 @@
 
 use core::fmt;
 
+use crate::crypto::hash::keccak::sha3::sha3_256;
+use crate::lowlevel::ct::ct_eq_32;
 use crate::lowlevel::memory::Zeroize;
 
 use super::params::{CT_BYTES, DK_BYTES, EK_BYTES, POLYVEC_BYTES, SS_BYTES};
@@ -63,10 +65,26 @@ impl MlKem1024Ek {
 pub struct MlKem1024Dk(pub [u8; DK_BYTES]);
 
 impl MlKem1024Dk {
-    /// Parses a decapsulation key from a 3168-byte slice.
+    /// Parses and validates a decapsulation key from a 3168-byte slice (FIPS 203 Section 7.3).
     pub fn from_slice(slice: &[u8]) -> Result<Self, MlKemError> {
         let arr: [u8; DK_BYTES] = slice.try_into().map_err(|_| MlKemError::InvalidLength)?;
-        Ok(Self(arr))
+        let dk = Self(arr);
+        dk.validate()?;
+        Ok(dk)
+    }
+
+    /// Runs FIPS 203 Section 7.3 decapsulation key checks (`SHA3-256(ek_pke) == h_ek`, `t < q`).
+    pub fn validate(&self) -> Result<(), MlKemError> {
+        let ek_end = POLYVEC_BYTES + EK_BYTES;
+        let ek_pke = &self.0[POLYVEC_BYTES..ek_end];
+        let t_bytes: &[u8; POLYVEC_BYTES] = (&ek_pke[..POLYVEC_BYTES]).try_into().unwrap();
+        let h_ek: &[u8; 32] = (&self.0[ek_end..ek_end + 32]).try_into().unwrap();
+        if !ct_eq_32(&sha3_256(ek_pke), h_ek)
+            || PolyVec::from_bytes_12_checked(t_bytes).is_none()
+        {
+            return Err(MlKemError::InvalidDecapsulationKey);
+        }
+        Ok(())
     }
 
     /// Returns the raw 3168-byte decapsulation key.

@@ -7,7 +7,7 @@
 use crate::crypto::envelope::padding::frame::{pad_payload, unpad_payload, MAX_BUCKET_PAYLOAD};
 use crate::crypto::envelope::EnvelopeError;
 use crate::lowlevel::compress::{compress_block, decompress_block, MIN_COMPRESS_LEN};
-use crate::lowlevel::memory::zeroize_bytes;
+use crate::lowlevel::memory::{zeroize_bytes, SecretBuf};
 
 /// Inner mode tag: raw uncompressed payload.
 pub const MODE_RAW: u8 = 0x00;
@@ -25,58 +25,55 @@ pub fn compress_and_pad(
     out: &mut [u8],
 ) -> Result<usize, EnvelopeError> {
     let plen = payload.len();
-    let mut stage = [0u8; MAX_BUCKET_PAYLOAD];
+    let mut stage = SecretBuf::<MAX_BUCKET_PAYLOAD>::zeroed();
+    let sb = stage.as_mut_bytes();
     let mut framed_len = 0usize;
 
     if allow_compress && plen >= MIN_COMPRESS_LEN && plen <= u16::MAX as usize {
         let cap = (plen - 3).min(MAX_BUCKET_PAYLOAD - 3);
-        if let Ok(comp_len) = compress_block(payload, &mut stage[3..3 + cap]) {
-            stage[0] = MODE_LZ4;
-            stage[1..3].copy_from_slice(&(plen as u16).to_le_bytes());
+        if let Ok(comp_len) = compress_block(payload, &mut sb[3..3 + cap]) {
+            sb[0] = MODE_LZ4;
+            sb[1..3].copy_from_slice(&(plen as u16).to_le_bytes());
             framed_len = 3 + comp_len;
         }
     }
     if framed_len == 0 {
         if plen > MAX_RAW_BUCKET_PAYLOAD {
-            zeroize_bytes(&mut stage);
             return Err(EnvelopeError::PayloadTooLarge);
         }
-        stage[0] = MODE_RAW;
-        stage[1..1 + plen].copy_from_slice(payload);
+        sb[0] = MODE_RAW;
+        sb[1..1 + plen].copy_from_slice(payload);
         framed_len = 1 + plen;
     }
 
-    let res = pad_payload(&stage[..framed_len], pad_entropy, out);
-    zeroize_bytes(&mut stage[..framed_len]);
-    res
+    pad_payload(&sb[..framed_len], pad_entropy, out)
 }
 
 /// Validates constant-size bucket padding, decodes the mode tag, and optionally decompresses
 /// while enforcing `orig_len <= max_out` before allocation (zip-bomb defense).
 pub fn unpad_and_decompress(bucket: &[u8], max_out: usize) -> Result<Vec<u8>, EnvelopeError> {
-    let mut stage = [0u8; MAX_BUCKET_PAYLOAD];
-    let framed_len = unpad_payload(bucket, &mut stage)?;
+    let mut stage = SecretBuf::<MAX_BUCKET_PAYLOAD>::zeroed();
+    let sb = stage.as_mut_bytes();
+    let framed_len = unpad_payload(bucket, sb)?;
     if framed_len == 0 { return Err(EnvelopeError::InvalidPadding); }
 
-    let res = match stage[0] {
+    match sb[0] {
         MODE_RAW => {
-            let raw = &stage[1..framed_len];
+            let raw = &sb[1..framed_len];
             if raw.len() > max_out { Err(EnvelopeError::PayloadTooLarge) } else { Ok(raw.to_vec()) }
         }
         MODE_LZ4 if framed_len >= 3 => {
-            let orig_len = u16::from_le_bytes([stage[1], stage[2]]) as usize;
+            let orig_len = u16::from_le_bytes([sb[1], sb[2]]) as usize;
             if orig_len > max_out { Err(EnvelopeError::PayloadTooLarge) } else {
                 let mut plain = vec![0u8; orig_len];
-                match decompress_block(&stage[3..framed_len], &mut plain) {
+                match decompress_block(&sb[3..framed_len], &mut plain) {
                     Ok(n) if n == orig_len => Ok(plain),
                     _ => { zeroize_bytes(&mut plain); Err(EnvelopeError::InvalidPadding) }
                 }
             }
         }
         _ => Err(EnvelopeError::InvalidPadding),
-    };
-    zeroize_bytes(&mut stage[..framed_len]);
-    res
+    }
 }
 
 #[cfg(test)]

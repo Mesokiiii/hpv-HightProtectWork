@@ -1,23 +1,44 @@
-//! Unit tests for URLTest `ProbeUrl`, HTTP status parsing, and combined probe config builder.
+//! Unit tests for URLTest `ProbeUrl`, SSRF/UTF-8 safety, status parsing, and probe config.
 
 use new_hpw::protocol::{ProxyKind, ServerProfile};
 
 use crate::commands::ping_probe::{build_combined_probe_config, parse_http_status, ProbeUrl};
 
 #[test]
-fn urltest_probe_url_and_http_status_parsing() {
-    let p1 = ProbeUrl::parse("https://www.gstatic.com/generate_204");
-    assert_eq!((p1.host.as_str(), p1.port, p1.path.as_str()), ("www.gstatic.com", 80, "/generate_204"));
+fn urltest_probe_url_preserves_https_and_strips_fragment() {
+    let p1 = ProbeUrl::parse_strict("https://www.gstatic.com/generate_204#frag").expect("valid https");
+    assert!(p1.is_https);
+    assert_eq!((p1.host.as_str(), p1.port, p1.path.as_str()), ("www.gstatic.com", 443, "/generate_204"));
     let req = String::from_utf8(p1.build_http_proxy_request()).unwrap();
-    assert!(req.starts_with("GET http://www.gstatic.com/generate_204 HTTP/1.1\r\n"));
-    assert!(req.contains("Host: www.gstatic.com\r\n"));
+    assert!(req.starts_with("CONNECT www.gstatic.com:443 HTTP/1.1\r\n"));
 
-    let p2 = ProbeUrl::parse("http://cp.cloudflare.com:8080/ping");
+    let p2 = ProbeUrl::parse_strict("http://cp.cloudflare.com:8080/ping#ignored").expect("valid http");
+    assert!(!p2.is_https);
     assert_eq!((p2.host.as_str(), p2.port, p2.path.as_str()), ("cp.cloudflare.com", 8080, "/ping"));
+    let req2 = String::from_utf8(p2.build_http_proxy_request()).unwrap();
+    assert!(req2.starts_with("GET http://cp.cloudflare.com:8080/ping HTTP/1.1\r\n"));
+}
 
-    let bad = ProbeUrl::parse("https://evil.com/\r\nX-Inject: 1");
-    assert_eq!(bad, ProbeUrl::default());
-
+#[test]
+fn urltest_probe_url_rejects_bad_schemes_ssrf_and_utf8_prefix() {
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "www.gstatic.com/generate_204",
+        "https://user@www.gstatic.com/generate_204",
+        "https://127.0.0.1/generate_204",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/",
+        "http://[::1]/",
+        "https://localhost/ping",
+        "https://0.0.0.0/ping",
+        "https://www.gstatic.com:0/ping",
+        "https://evil.com/\r\nX-Inject: 1",
+        "éééééééé://example.com",
+    ] {
+        assert!(ProbeUrl::parse_strict(bad).is_err(), "must reject {bad}");
+    }
+    assert_eq!(ProbeUrl::parse("éééééééé"), ProbeUrl::default());
     assert_eq!(parse_http_status(b"HTTP/1.1 204 No Content\r\n\r\n"), Some(204));
     assert_eq!(parse_http_status(b"HTTP/1.0 200 OK\r\n"), Some(200));
     assert_eq!(parse_http_status(b"HTTP/1.1 502 Bad Gateway\r\n"), Some(502));

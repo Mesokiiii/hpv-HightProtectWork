@@ -7,7 +7,9 @@ impl<const CAP: usize> NatTable<CAP> {
     #[inline(always)]
     fn free_port_idx(&mut self, pidx: u16) {
         self.port_to_slot[pidx as usize] = 0;
-        self.recycled_ports[self.recycled_len] = pidx;
+        debug_assert!(self.recycled_len < CAP);
+        self.recycled_ports[self.recycled_tail] = pidx;
+        self.recycled_tail = (self.recycled_tail + 1) & (CAP - 1);
         self.recycled_len += 1;
     }
 
@@ -38,7 +40,7 @@ impl<const CAP: usize> NatTable<CAP> {
 
     /// Remove a specific flow by 5-tuple, returning its entry if present.
     pub fn remove(&mut self, key: &FlowKey) -> Option<FlowEntry> {
-        let hash = key.hash_u64();
+        let hash = key.hash_u64_seeded(self.hash_seed);
         let mask = CAP - 1;
         let mut idx = (hash as usize) & mask;
         let mut psl: u16 = 0;
@@ -94,6 +96,8 @@ impl<const CAP: usize> NatTable<CAP> {
             slot.occupied = false;
         }
         self.port_to_slot.fill(0);
+        self.recycled_head = 0;
+        self.recycled_tail = 0;
         self.recycled_len = 0;
         self.next_fresh_port = 0;
         self.len = 0;

@@ -45,6 +45,7 @@ pub struct UpdateTrustAnchor {
     pub verifying_key: HybridVerifyingKey,
     pub current_version: SemVer,
     pub allowed_hosts: Vec<String>,
+    pub expected_channel: Option<String>,
 }
 
 impl UpdateTrustAnchor {
@@ -60,6 +61,7 @@ impl UpdateTrustAnchor {
             verifying_key,
             current_version,
             allowed_hosts: DEFAULT_ALLOWED_HOSTS.iter().map(|&h| h.to_owned()).collect(),
+            expected_channel: None,
         }
     }
 
@@ -69,7 +71,13 @@ impl UpdateTrustAnchor {
         current_version: SemVer,
         allowed_hosts: Vec<String>,
     ) -> Self {
-        Self { verifying_key, current_version, allowed_hosts }
+        Self { verifying_key, current_version, allowed_hosts, expected_channel: None }
+    }
+
+    /// Restricts accepted manifests to a specific release channel (e.g. `"stable"`).
+    pub fn with_expected_channel(mut self, channel: impl Into<String>) -> Self {
+        self.expected_channel = Some(channel.into());
+        self
     }
 
     /// Constructs a trust anchor from a 96-byte serialized [`HybridVerifyingKey`].
@@ -102,7 +110,7 @@ impl UpdateTrustAnchor {
         let mut pq = [0u8; 64];
         ed.copy_from_slice(&PINNED_RELEASE_PUBKEY[..32]);
         pq.copy_from_slice(&PINNED_RELEASE_PUBKEY[32..]);
-        Self::from_parts(ed, pq, current_version)
+        Self::from_parts(ed, pq, current_version).with_expected_channel("stable")
     }
 
     /// Returns the pinned 32-byte Ed25519 public key.

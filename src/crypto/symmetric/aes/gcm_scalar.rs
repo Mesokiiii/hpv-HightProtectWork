@@ -8,6 +8,17 @@ use crate::lowlevel::bits::endian::{load_u32_be, store_u32_be};
 use crate::lowlevel::ct::compare::ct_eq_slice;
 use crate::lowlevel::memory::zeroize::{zeroize_slice, Zeroize};
 
+/// NIST SP 800-38D max plaintext length (`2^39 - 256` bits = `2^36 - 32` bytes).
+pub(super) const MAX_GCM_PT_LEN: u64 = (1u64 << 36) - 32;
+/// NIST SP 800-38D max AAD length (`2^64 - 1` bits = `2^61 - 1` whole bytes).
+pub(super) const MAX_GCM_AAD_LEN: u64 = (1u64 << 61) - 1;
+
+#[inline(always)]
+pub(super) fn check_gcm_lens(aad_len: usize, pt_len: usize) {
+    assert!((pt_len as u64) <= MAX_GCM_PT_LEN, "AES-256-GCM plaintext exceeds NIST SP 800-38D limit");
+    assert!((aad_len as u64) <= MAX_GCM_AAD_LEN, "AES-256-GCM AAD exceeds NIST SP 800-38D limit");
+}
+
 #[inline(always)]
 pub(super) fn make_j0(nonce: &[u8; 12]) -> [u8; 16] {
     let mut j0 = [0u8; 16];
@@ -91,6 +102,7 @@ pub(super) fn scalar_seal(
     aad: &[u8],
     buf: &mut [u8],
 ) -> [u8; 16] {
+    check_gcm_lens(aad.len(), buf.len());
     let mut rk = rk_from_bytes(rk_bytes);
     let mut j0 = make_j0(nonce);
     let mut ctr = j0;
@@ -111,6 +123,7 @@ pub(super) fn scalar_open(
     buf: &mut [u8],
     tag: &[u8; 16],
 ) -> Result<(), AeadError> {
+    check_gcm_lens(aad.len(), buf.len());
     let mut rk = rk_from_bytes(rk_bytes);
     let mut j0 = make_j0(nonce);
     let mut expected = compute_tag(&rk, h, &j0, aad, buf);

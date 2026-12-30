@@ -1,28 +1,32 @@
-//! Routing, balancer, and JSON tree sanitizers for raw Xray JSON profiles.
+//! Routing and JSON tree sanitizers for raw Xray JSON profiles.
 
 use crate::ipc::wire::json_mini::JsonVal as J;
 use crate::routing::RouteAction;
+use crate::storage::config_gen::json_fmt::is_forbidden_char;
 use crate::storage::config_gen::xray_options::{format_route_entry, XrayRuntimeHints};
-use crate::storage::config_gen::xray_raw_guard::{build_p0_safety_floor_rule, find_ci, has_duplicate_ci_keys, push_str_ci};
+use crate::storage::config_gen::xray_raw_checks::has_safe_obj_keys;
+use crate::storage::config_gen::xray_raw_guard::{build_p0_safety_floor_rule, find_ci, push_str_ci};
+use crate::storage::config_gen::xray_raw_obs::sanitize_balancer;
 use crate::storage::config_gen::xray_telegram::{build_telegram_guard_json, resolve_proxy_target, ProxyTarget};
 use crate::storage::store::route_codec::RouteRule;
 use crate::storage::StorageError;
 
+const MAX_LIST_ITEMS: usize = 64;
+
 pub(crate) const PRIVATE_CIDRS: &[&str] = &[
-    "0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16",
-    "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+    "0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.0.0.0/24",
+    "192.168.0.0/16", "198.18.0.0/15", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+    "255.255.255.255/32", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96",
+    "fc00::/7", "fe80::/10", "ff00::/8",
 ];
 
-pub(crate) fn is_clean_text(s: &str, max: usize) -> bool { s.len() <= max && !s.bytes().any(|b| b < 0x20 || b == 0x7F) }
+pub(crate) fn is_clean_text(s: &str, max: usize) -> bool { s.len() <= max && !s.chars().any(is_forbidden_char) }
 pub(crate) fn clean_str(v: &J) -> Option<String> { v.as_str().filter(|s| !s.is_empty() && is_clean_text(s, 4096)).map(str::to_owned) }
 pub(crate) fn clean_str_arr(v: &J) -> Option<Vec<J>> {
-    let out: Vec<J> = v.as_array()?.iter().filter_map(clean_str).map(J::Str).collect();
+    let out: Vec<J> = v.as_array()?.iter().take(MAX_LIST_ITEMS).filter_map(clean_str).map(J::Str).collect();
     (!out.is_empty()).then_some(out)
 }
-pub(crate) fn is_http_url(s: &str) -> bool { (s.starts_with("https://") || s.starts_with("http://")) && s.len() > 7 && is_clean_text(s, 2048) }
 pub(crate) fn push_opt(out: &mut Vec<(String, J)>, key: &str, val: Option<J>) { if let Some(v) = val { out.push((key.into(), v)); } }
-pub(crate) fn push_str(out: &mut Vec<(String, J)>, src: &J, key: &str) { push_opt(out, key, src.get(key).and_then(clean_str).map(J::Str)); }
-pub(crate) fn push_bool(out: &mut Vec<(String, J)>, src: &J, key: &str) { push_opt(out, key, src.get(key).and_then(J::as_bool).map(J::Bool)); }
 
 pub(crate) fn sanitize_tree(v: &J) -> Option<J> {
     match v {
@@ -30,9 +34,7 @@ pub(crate) fn sanitize_tree(v: &J) -> Option<J> {
         J::Float(s) => is_clean_text(s, 64).then(|| J::Float(s.clone())),
         J::Str(s) => is_clean_text(s, 16384).then(|| J::Str(s.clone())),
         J::Array(a) => Some(J::Array(a.iter().filter_map(sanitize_tree).collect())),
-        J::Object(m) => Some(J::Object(m.iter().filter_map(|(k, val)| {
-            is_clean_text(k, 256).then(|| sanitize_tree(val).map(|sv| (k.clone(), sv))).flatten()
-        }).collect())),
+        J::Object(m) => has_safe_obj_keys(m).then(|| J::Object(m.iter().filter_map(|(k, val)| sanitize_tree(val).map(|sv| (k.clone(), sv))).collect())),
     }
 }
 
@@ -40,33 +42,49 @@ pub(crate) fn sanitize_routing(
     raw: Option<&J>, outbounds: &mut [J], user_rules: &[RouteRule], hints: &XrayRuntimeHints,
 ) -> Result<Option<J>, StorageError> {
     let (mut out, mut balancers, mut prov) = (Vec::new(), None, Vec::new());
-    if let Some(obj) = raw.and_then(J::as_object).filter(|o| !has_duplicate_ci_keys(o)) {
+    if let Some(obj) = raw.and_then(J::as_object).filter(|o| has_safe_obj_keys(o)) {
         for key in ["domainMatcher", "domainStrategy"] { push_str_ci(&mut out, obj, key); }
         balancers = find_ci(obj, "balancers").and_then(J::as_array)
-            .map(|a| a.iter().filter_map(sanitize_balancer).collect::<Vec<_>>()).filter(|v| !v.is_empty());
-        if let Some(arr) = find_ci(obj, "rules").and_then(J::as_array) { prov.extend(arr.iter().filter_map(sanitize_rule)); }
+            .map(|a| a.iter().take(MAX_LIST_ITEMS).filter_map(sanitize_balancer).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty());
+        if let Some(arr) = find_ci(obj, "rules").and_then(J::as_array) {
+            prov.extend(arr.iter().filter_map(sanitize_rule).filter(|r| keep_provider_rule(r, hints)));
+        }
     }
     let target = resolve_proxy_target(outbounds, balancers.as_deref(), Some(&prov));
     if let Some(bv) = balancers { out.push(("balancers".into(), J::Array(bv))); }
     let mut rules_out = vec![build_p0_safety_floor_rule()];
     rules_out.extend(build_ordered_user_rules(user_rules, &target)?);
     rules_out.extend(build_telegram_guard_json(&target));
-    rules_out.extend(prov.into_iter().filter(|r| keep_provider_rule(r, hints)));
-    if !hints.provider_routing && hints.routing_preset == "blocked" {
-        rules_out.push(J::Object(vec![
-            ("type".into(), J::Str("field".into())), ("network".into(), J::Str("tcp,udp".into())),
-            ("outboundTag".into(), J::Str("direct".into())),
-        ]));
+    rules_out.extend(prov);
+    let direct_all = || J::Object(vec![("type".into(), J::Str("field".into())), ("network".into(), J::Str("tcp,udp".into())), ("outboundTag".into(), J::Str("direct".into()))]);
+    match hints.routing_preset.as_str() {
+        "all" => rules_out.push(catch_all_rule(&target)),
+        "ru-direct" => {
+            if !hints.provider_routing {
+                rules_out.push(J::Object(vec![("type".into(), J::Str("field".into())), ("domain".into(), J::Array(vec![J::Str("geosite:category-ru".into())])), ("outboundTag".into(), J::Str("direct".into()))]));
+                rules_out.push(J::Object(vec![("type".into(), J::Str("field".into())), ("ip".into(), J::Array(vec![J::Str("geoip:ru".into())])), ("outboundTag".into(), J::Str("direct".into()))]));
+            }
+            rules_out.push(catch_all_rule(&target));
+        }
+        "blocked" if !hints.provider_routing => rules_out.push(direct_all()),
+        _ => {}
     }
     if !out.iter().any(|(k, _)| k == "domainStrategy") { out.push(("domainStrategy".into(), J::Str("IPIfNonMatch".into()))); }
     out.push(("rules".into(), J::Array(rules_out)));
     Ok(Some(J::Object(out)))
 }
 
+fn catch_all_rule(target: &ProxyTarget) -> J {
+    let (pk, pv) = target.rule_kv();
+    J::Object(vec![("type".into(), J::Str("field".into())), ("network".into(), J::Str("tcp,udp".into())), (pk.into(), J::Str(pv.into()))])
+}
+
 fn keep_provider_rule(r: &J, hints: &XrayRuntimeHints) -> bool {
-    if r.get("inboundTag").is_some() { return true; }
     if !hints.provider_routing { return false; }
-    !(hints.routing_preset == "all" && r.get("outboundTag").and_then(J::as_str) == Some("direct") && r.get("protocol").is_none())
+    let is_direct = r.as_object().and_then(|o| find_ci(o, "outboundTag"))
+        .and_then(J::as_str).is_some_and(|t| t.eq_ignore_ascii_case("direct"));
+    !(hints.routing_preset == "all" && is_direct)
 }
 
 fn build_ordered_user_rules(rules: &[RouteRule], target: &ProxyTarget) -> Result<Vec<J>, StorageError> {
@@ -89,7 +107,7 @@ fn build_ordered_user_rules(rules: &[RouteRule], target: &ProxyTarget) -> Result
 }
 
 fn sanitize_rule(v: &J) -> Option<J> {
-    let obj = v.as_object().filter(|o| !has_duplicate_ci_keys(o))?;
+    let obj = v.as_object().filter(|o| has_safe_obj_keys(o))?;
     let (mut out, mut matched) = (Vec::new(), false);
     for k in ["type", "outboundTag", "balancerTag"] { push_str_ci(&mut out, obj, k); }
     if !out.iter().any(|(k, _)| k == "outboundTag" || k == "balancerTag") { return None; }
@@ -110,37 +128,4 @@ fn sanitize_rule(v: &J) -> Option<J> {
     for k in ["source", "user"] { push_opt(&mut out, k, find_ci(obj, k).and_then(clean_str_arr).map(J::Array)); }
     push_opt(&mut out, "attrs", find_ci(obj, "attrs").and_then(sanitize_tree));
     matched.then_some(J::Object(out))
-}
-
-fn sanitize_balancer(v: &J) -> Option<J> {
-    let mut out = vec![("tag".into(), J::Str(clean_str(v.get("tag")?)?)), ("selector".into(), J::Array(clean_str_arr(v.get("selector")?)?))];
-    push_str(&mut out, v, "fallbackTag");
-    push_opt(&mut out, "strategy", v.get("strategy").and_then(sanitize_strategy));
-    Some(J::Object(out))
-}
-
-fn sanitize_strategy(v: &J) -> Option<J> {
-    let k = v.get("type").and_then(J::as_str)?;
-    let canon = if k.eq_ignore_ascii_case("random") { "random" } else if k.eq_ignore_ascii_case("roundrobin") { "roundRobin" }
-        else if k.eq_ignore_ascii_case("leastping") { "leastPing" } else if k.eq_ignore_ascii_case("leastload") { "leastLoad" } else { return None };
-    let mut out = vec![("type".into(), J::Str(canon.into()))];
-    if let Some(set) = v.get("settings").filter(|x| x.as_object().is_some()) {
-        let mut s_out = Vec::new();
-        push_opt(&mut s_out, "expected", set.get("expected").and_then(J::as_i64).filter(|&n| n >= 0).map(J::Int));
-        for key in ["maxRTT", "tolerance"] { push_opt(&mut s_out, key, set.get(key).and_then(clean_num_or_str)); }
-        push_opt(&mut s_out, "baselines", set.get("baselines").and_then(J::as_array)
-            .map(|a| a.iter().filter_map(clean_num_or_str).collect::<Vec<_>>()).filter(|v| !v.is_empty()).map(J::Array));
-        push_opt(&mut s_out, "costs", set.get("costs").and_then(J::as_array).map(|a| a.iter().filter_map(|c| {
-            let mut co = Vec::new();
-            push_str(&mut co, c, "match"); push_bool(&mut co, c, "regexp");
-            push_opt(&mut co, "value", c.get("value").and_then(clean_num_or_str));
-            (!co.is_empty()).then_some(J::Object(co))
-        }).collect::<Vec<_>>()).filter(|v| !v.is_empty()).map(J::Array));
-        if !s_out.is_empty() { out.push(("settings".into(), J::Object(s_out))); }
-    }
-    Some(J::Object(out))
-}
-
-fn clean_num_or_str(v: &J) -> Option<J> {
-    match v { J::Int(n) => Some(J::Int(*n)), J::Float(s) if is_clean_text(s, 64) => Some(J::Float(s.clone())), _ => clean_str(v).map(J::Str) }
 }

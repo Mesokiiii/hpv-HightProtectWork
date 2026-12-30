@@ -20,8 +20,8 @@ pub fn format_sd_status(msg: &str) -> OsNetResult<String> {
 /// Returns `Ok(false)` cleanly when `$NOTIFY_SOCKET` is unset or empty, and
 /// `Ok(true)` when the datagram was delivered to systemd.
 pub fn sd_notify(state: &str) -> OsNetResult<bool> {
-    if state.is_empty() || state.as_bytes().contains(&0) {
-        return Err(OsNetError::InvalidInput("sd_notify state must be non-empty without NUL"));
+    if state.is_empty() || state.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
+        return Err(OsNetError::InvalidInput("sd_notify state must be non-empty without CR/LF/NUL"));
     }
     let Some(raw_socket) = std::env::var_os("NOTIFY_SOCKET") else {
         return Ok(false);

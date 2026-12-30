@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::routing::RouteAction;
-use crate::storage::format::codec::{put_str, put_u64};
+use crate::storage::format::codec::{put_u64, try_put_str};
 use crate::storage::format::reader::Reader;
 use crate::storage::StorageError;
 
@@ -50,24 +50,28 @@ pub struct RouteRule {
     pub action: RouteAction,
 }
 
-/// Validates rule pattern syntax (including IPv4/IPv6 CIDR bounds).
+/// Validates rule pattern syntax (including IPv4/IPv6 CIDR bounds and control/bidi chars).
 pub fn validate_route_rule(kind: RouteMatchKind, pattern: &str) -> Result<(), StorageError> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PATTERN_LEN {
         return Err(StorageError::InvalidFormat("route rule pattern empty or too long"));
     }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err(StorageError::InvalidFormat("route pattern contains control bytes"));
+    if trimmed.chars().any(is_forbidden_route_char) {
+        return Err(StorageError::InvalidFormat("route pattern contains control or bidi char"));
     }
     match kind {
         RouteMatchKind::DomainExact | RouteMatchKind::DomainSuffix | RouteMatchKind::DomainKeyword => {
-            if trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\' | '`')) {
-                return Err(StorageError::InvalidFormat("domain pattern has forbidden whitespace/quote/ctrl"));
+            if trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '`')) {
+                return Err(StorageError::InvalidFormat("domain pattern has forbidden whitespace or quote"));
             }
         }
         RouteMatchKind::CidrV4 => { parse_cidr_v4(trimmed)?; }
         RouteMatchKind::CidrV6 => { parse_cidr_v6(trimmed)?; }
-        RouteMatchKind::Process => {}
+        RouteMatchKind::Process => {
+            if trimmed.chars().any(|c| matches!(c, '"' | '\'' | '\\' | '`')) {
+                return Err(StorageError::InvalidFormat("process pattern has forbidden quote or backslash"));
+            }
+        }
     }
     Ok(())
 }
@@ -106,19 +110,20 @@ pub fn parse_cidr_v6(s: &str) -> Result<([u8; 16], u8), StorageError> {
     Ok((ip.octets(), pfx))
 }
 
-/// Encodes a [`RouteRule`] into a compact binary WAL payload.
+/// Encodes a [`RouteRule`] into a compact binary WAL payload using its trimmed pattern.
 pub fn encode_route_rule(rule: &RouteRule) -> Result<Vec<u8>, StorageError> {
-    validate_route_rule(rule.match_kind, &rule.pattern)?;
-    let mut out = Vec::with_capacity(24 + rule.pattern.len());
+    let trimmed = rule.pattern.trim();
+    validate_route_rule(rule.match_kind, trimmed)?;
+    let mut out = Vec::with_capacity(24 + trimmed.len());
     out.push(ROUTE_SCHEMA_V1);
     put_u64(&mut out, rule.id);
     out.push(rule.match_kind.as_u8());
     out.push(rule.action.as_u8());
-    put_str(&mut out, &rule.pattern);
+    try_put_str(&mut out, trimmed, MAX_PATTERN_LEN)?;
     Ok(out)
 }
 
-/// Decodes a [`RouteRule`] from a binary WAL payload.
+/// Decodes a [`RouteRule`] from a binary WAL payload, normalizing to the trimmed pattern.
 pub fn decode_route_rule(bytes: &[u8]) -> Result<RouteRule, StorageError> {
     let mut r = Reader::new(bytes);
     if r.get_u8()? != ROUTE_SCHEMA_V1 {
@@ -133,11 +138,13 @@ pub fn decode_route_rule(bytes: &[u8]) -> Result<RouteRule, StorageError> {
     if r.remaining() != 0 {
         return Err(StorageError::InvalidFormat("trailing route rule bytes"));
     }
-    validate_route_rule(match_kind, &pattern)?;
-    Ok(RouteRule {
-        id,
-        match_kind,
-        pattern,
-        action,
-    })
+    let trimmed = pattern.trim();
+    validate_route_rule(match_kind, trimmed)?;
+    Ok(RouteRule { id, match_kind, pattern: trimmed.to_owned(), action })
+}
+
+#[inline]
+fn is_forbidden_route_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{0080}'..='\u{009F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }

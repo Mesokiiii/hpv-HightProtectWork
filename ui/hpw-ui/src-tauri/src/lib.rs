@@ -11,16 +11,20 @@
 pub mod commands;
 pub mod daemon_spawn;
 pub mod deep_link;
+pub mod deep_link_dto;
 pub mod ipc_client;
 pub mod linux_gpu;
 pub mod nav_guard;
+pub mod pending_queue;
 pub mod state;
 pub mod theme_proto;
 pub mod tray_spawn;
+pub mod win_sys;
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -29,7 +33,6 @@ use crate::state::AppBackendState;
 /// Entrypoint invoked by desktop `main.rs` and mobile library loaders.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Apply Wayland + NVIDIA guard before GTK/WebKitGTK initializes threads.
     linux_gpu::apply_wayland_nvidia_guard();
 
     let (ipc_cfg, startup_uri) = ipc_client::parse_launch_config(std::env::args().skip(1));
@@ -37,7 +40,6 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
-    // Register single-instance before deep-link so secondary launches forward to the live window.
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -61,12 +63,18 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            let mut seen_startup = HashSet::new();
             if let Some(uri) = startup_uri {
-                let _ = deep_link::enqueue_and_emit(app.handle(), &uri);
+                if seen_startup.insert(uri.clone()) {
+                    let _ = deep_link::enqueue_and_emit(app.handle(), &uri);
+                }
             }
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 for url in urls {
-                    let _ = deep_link::enqueue_and_emit(app.handle(), url.as_str());
+                    let raw = url.as_str().to_owned();
+                    if seen_startup.insert(raw.clone()) {
+                        let _ = deep_link::enqueue_and_emit(app.handle(), &raw);
+                    }
                 }
             }
             let handle = app.handle().clone();
@@ -92,6 +100,7 @@ pub fn run() {
             commands::vpn::set_kill_switch,
             commands::vpn::set_system_proxy,
             commands::vpn::run_net_heal,
+            commands::profiles::preview_import_uri,
             commands::profiles::confirm_import_uri,
             commands::profiles::delete_profile,
             commands::profiles::take_pending_import,

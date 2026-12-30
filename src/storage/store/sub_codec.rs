@@ -1,8 +1,10 @@
 //! Binary serialization codec for `SubscriptionEntry` (`SubscriptionMeta`) WAL records.
 
 use crate::protocol::SubscriptionMeta;
-use crate::storage::format::codec::{put_bool, put_opt_str, put_opt_u32, put_str, put_u32, put_u64};
-use crate::storage::format::reader::Reader;
+use crate::storage::format::codec::{
+    put_bool, put_opt_u32, put_u32, put_u64, try_put_opt_str, try_put_str,
+};
+use crate::storage::format::reader::{Reader, MAX_FIELD_LEN};
 use crate::storage::StorageError;
 
 use super::sub_codec_v5::{decode_v5_tail, encode_v5_tail};
@@ -24,39 +26,42 @@ pub struct SubscriptionEntry {
 
 /// Encodes a [`SubscriptionEntry`] into a binary WAL payload (`SUB_SCHEMA_V5`).
 pub fn encode_subscription(entry: &SubscriptionEntry) -> Vec<u8> {
+    try_encode_subscription(entry).expect("subscription entry exceeds WAL codec limits")
+}
+
+/// Checked encoder enforcing `MAX_FIELD_LEN`, `MAX_CODEC_EXTRA_HEADERS`, and mirror cap.
+pub fn try_encode_subscription(entry: &SubscriptionEntry) -> Result<Vec<u8>, StorageError> {
     let m = &entry.meta;
+    if m.extra_headers.len() > MAX_CODEC_EXTRA_HEADERS {
+        return Err(StorageError::InvalidFormat("too many subscription extra headers"));
+    }
     let mut out = Vec::with_capacity(320);
     out.push(SUB_SCHEMA_V5);
-    put_str(&mut out, &entry.tag);
-    put_str(&mut out, &entry.url);
-    put_u64(&mut out, m.upload);
-    put_u64(&mut out, m.download);
-    put_u64(&mut out, m.total);
-    put_u64(&mut out, m.expire);
-    put_opt_str(&mut out, m.profile_title.as_deref());
+    try_put_str(&mut out, &entry.tag, MAX_FIELD_LEN)?;
+    try_put_str(&mut out, &entry.url, MAX_FIELD_LEN)?;
+    for n in [m.upload, m.download, m.total, m.expire] {
+        put_u64(&mut out, n);
+    }
+    try_put_opt_str(&mut out, m.profile_title.as_deref(), MAX_FIELD_LEN)?;
     put_opt_u32(&mut out, m.update_interval_hours);
-    put_opt_str(&mut out, m.support_url.as_deref());
-    put_opt_str(&mut out, m.web_page_url.as_deref());
-    put_opt_str(&mut out, m.announce.as_deref());
-    put_opt_str(&mut out, m.theme_url.as_deref());
-    put_opt_str(&mut out, m.announce_url.as_deref());
-    put_opt_str(&mut out, m.routing_url.as_deref());
-    put_opt_str(&mut out, m.content_disposition_name.as_deref());
-    put_opt_str(&mut out, m.profile_icon_url.as_deref());
-    put_opt_str(&mut out, m.renew_url.as_deref());
+    for opt in [
+        &m.support_url, &m.web_page_url, &m.announce, &m.theme_url, &m.announce_url,
+        &m.routing_url, &m.content_disposition_name, &m.profile_icon_url, &m.renew_url,
+    ] {
+        try_put_opt_str(&mut out, opt.as_deref(), MAX_FIELD_LEN)?;
+    }
     put_bool(&mut out, m.hwid_required);
     put_bool(&mut out, m.hide_settings);
-    let extra_cap = m.extra_headers.len().min(MAX_CODEC_EXTRA_HEADERS);
-    put_u32(&mut out, extra_cap as u32);
-    for (k, v) in &m.extra_headers[..extra_cap] {
-        put_str(&mut out, k);
-        put_str(&mut out, v);
+    put_u32(&mut out, m.extra_headers.len() as u32);
+    for (k, v) in &m.extra_headers {
+        try_put_str(&mut out, k, MAX_FIELD_LEN)?;
+        try_put_str(&mut out, v, MAX_FIELD_LEN)?;
     }
-    put_opt_str(&mut out, m.fallback_url.as_deref());
-    put_opt_str(&mut out, m.provider_id.as_deref());
+    try_put_opt_str(&mut out, m.fallback_url.as_deref(), MAX_FIELD_LEN)?;
+    try_put_opt_str(&mut out, m.provider_id.as_deref(), MAX_FIELD_LEN)?;
     put_bool(&mut out, m.update_always);
-    encode_v5_tail(&mut out, m);
-    out
+    encode_v5_tail(&mut out, m)?;
+    Ok(out)
 }
 
 /// Decodes a [`SubscriptionEntry`] from a binary WAL payload (backward-compatible V1..=V5).
@@ -110,11 +115,9 @@ pub fn decode_subscription(bytes: &[u8]) -> Result<SubscriptionEntry, StorageErr
         if pos != bytes.len() {
             return Err(StorageError::InvalidFormat("trailing subscription bytes"));
         }
-    } else {
-        if r.remaining() != 0 {
-            return Err(StorageError::InvalidFormat("trailing subscription bytes"));
-        }
-        meta.sync_legacy_policy_bits();
+    } else if r.remaining() != 0 {
+        return Err(StorageError::InvalidFormat("trailing subscription bytes"));
     }
+    meta.sync_legacy_policy_bits();
     Ok(SubscriptionEntry { tag, url, meta })
 }

@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use crate::net::proxy::addr::TargetAddr;
 use crate::net::proxy::error::ProxyError;
@@ -12,6 +13,22 @@ use crate::net::proxy::socks5::proto::{
     METHOD_NO_ACCEPTABLE, METHOD_USER_PASS, REP_ATYP_NOT_SUPPORTED, REP_CMD_NOT_SUPPORTED,
     REP_SUCCEEDED, SOCKS5_VER,
 };
+
+const SOCKS5_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct SavedTimeouts { prev_read: Option<Duration>, prev_write: Option<Duration> }
+impl SavedTimeouts {
+    fn apply(stream: &TcpStream, timeout: Duration) -> Self {
+        let (prev_read, prev_write) = (stream.read_timeout().ok().flatten(), stream.write_timeout().ok().flatten());
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        Self { prev_read, prev_write }
+    }
+    fn restore(self, stream: &TcpStream) {
+        let _ = stream.set_read_timeout(self.prev_read);
+        let _ = stream.set_write_timeout(self.prev_write);
+    }
+}
 
 /// Completes a server-side SOCKS5 handshake (no auth) and replies `REP_SUCCEEDED`.
 #[inline]
@@ -25,14 +42,28 @@ pub fn accept_socks5_with_auth(
     stream: &mut TcpStream,
     auth: Option<&Socks5Credentials>,
 ) -> Result<TargetAddr, ProxyError> {
-    let target = read_socks5_request(stream, auth)?;
-    send_socks5_reply(stream, REP_SUCCEEDED, &TargetAddr::Ipv4([0, 0, 0, 0], 0))?;
-    Ok(target)
+    let saved = SavedTimeouts::apply(stream, SOCKS5_HANDSHAKE_TIMEOUT);
+    let res = read_socks5_request_inner(stream, auth).and_then(|target| {
+        send_socks5_reply(stream, REP_SUCCEEDED, &TargetAddr::Ipv4([0, 0, 0, 0], 0))?;
+        Ok(target)
+    });
+    saved.restore(stream);
+    res
 }
 
 /// Runs greeting, optional RFC 1929 auth, and parses the `CONNECT` request
 /// WITHOUT sending the final `REP_SUCCEEDED` reply (for dial-before-reply flows).
 pub fn read_socks5_request(
+    stream: &mut TcpStream,
+    auth: Option<&Socks5Credentials>,
+) -> Result<TargetAddr, ProxyError> {
+    let saved = SavedTimeouts::apply(stream, SOCKS5_HANDSHAKE_TIMEOUT);
+    let res = read_socks5_request_inner(stream, auth);
+    saved.restore(stream);
+    res
+}
+
+fn read_socks5_request_inner(
     stream: &mut TcpStream,
     auth: Option<&Socks5Credentials>,
 ) -> Result<TargetAddr, ProxyError> {

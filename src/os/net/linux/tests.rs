@@ -3,9 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{
-    format_sd_status, gsettings_reset_command, render_hpwd_unit, render_nft_apply_script,
-    render_nft_rollback_script, render_pq_server_unit, sd_notify, sd_notify_ready,
-    sd_notify_status, sd_notify_stopping, sd_notify_watchdog, LinuxProxyGuard, LinuxProxyPlan,
+    render_hpwd_unit, render_nft_apply_script, render_nft_rollback_script, render_pq_server_unit,
     NftKillSwitch, NftKillSwitchConfig, SystemdUnitConfig,
 };
 use crate::os::net::OsNetError;
@@ -29,13 +27,27 @@ fn nft_apply_rollback_and_dry_run_guard() {
     assert!(script.starts_with("table inet new_hpw_ks\ndelete table inet new_hpw_ks\n"));
     for needle in [
         "type filter hook output priority 0; policy drop;", "oifname \"lo\" accept",
-        "ct state established,related accept", "ip daddr 198.51.100.9 udp dport 443 accept",
-        "oifname \"hpw0\" udp dport 53 accept", "oifname != \"hpw0\" udp dport 53 counter drop",
-        "oifname \"hpw0\" accept", "192.168.0.0/16", "fc00::/7", "udp sport 68 udp dport 67 accept",
+        "oifname != \"hpw0\" udp dport 53 counter drop", "oifname != \"hpw0\" tcp dport 853 counter drop",
+        "oifname \"hpw0\" ct state established,related accept",
+        "ip daddr 198.51.100.9 udp dport 443 ct state established,related accept",
+        "ip daddr 198.51.100.9 udp dport 443 accept", "oifname \"hpw0\" udp dport 53 accept",
+        "oifname \"hpw0\" tcp dport 853 accept", "oifname \"hpw0\" accept", "192.168.0.0/16", "fc00::/7",
+        "ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept",
+        "ip6 daddr { ff02::1:2, fe80::/10 } udp sport 546 udp dport 547 accept",
+        "ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
     ] {
         assert!(script.contains(needle), "missing nft rule: {needle}");
     }
+    let dns_pos = script.find("oifname != \"hpw0\" udp dport 53 counter drop").unwrap();
+    let est_pos = script.find("ct state established,related accept").unwrap();
+    let lan_pos = script.find("192.168.0.0/16").unwrap();
+    assert!(dns_pos < est_pos && dns_pos < lan_pos);
     assert_eq!(render_nft_rollback_script(), "table inet new_hpw_ks\ndelete table inet new_hpw_ks\n");
+
+    let mut no_dns_lan = cfg.clone();
+    no_dns_lan.allow_dns_on_tun = false;
+    let s_ndl = render_nft_apply_script(&no_dns_lan).expect("valid config");
+    assert!(s_ndl.contains("oifname != \"hpw0\" udp dport 53 counter drop") && !s_ndl.contains("oifname \"hpw0\" udp dport 53 accept"));
 
     let v6 = NftKillSwitchConfig {
         tun_ifname: "tun_v6-1".into(), server_port: 8443, server_proto_udp: false,
@@ -44,6 +56,7 @@ fn nft_apply_rollback_and_dry_run_guard() {
     };
     let s6 = render_nft_apply_script(&v6).expect("valid IPv6 config");
     assert!(s6.contains("ip6 daddr 2001:db8::7 tcp dport 8443 accept"));
+    assert!(s6.contains("oifname != \"tun_v6-1\" tcp dport 853 counter drop"));
     assert!(!s6.contains("192.168.0.0/16") && !s6.contains("udp sport 68"));
 
     let mut guard = NftKillSwitch::activate(&cfg, true).expect("dry-run activate");
@@ -63,7 +76,7 @@ fn nft_rejects_injection_and_invalid_endpoints() {
     let mut bad_port = base.clone();
     bad_port.server_port = 0;
     assert!(matches!(render_nft_apply_script(&bad_port), Err(OsNetError::InvalidInput(_))));
-    for ip in [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)] {
+    for ip in [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED), IpAddr::V6("::ffff:1.2.3.4".parse().unwrap())] {
         let mut c = base.clone();
         c.server_ip = ip;
         assert!(matches!(render_nft_apply_script(&c), Err(OsNetError::InvalidInput(_))));
@@ -83,10 +96,10 @@ fn systemd_units_enforce_hardening_and_reject_injection() {
     let hpwd = render_hpwd_unit(&cfg).expect("hpwd unit");
     for req in [
         "Type=notify", "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE",
-        "AmbientCapabilities=CAP_NET_ADMIN", "NoNewPrivileges=yes", "ProtectSystem=strict",
+        "AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", "NoNewPrivileges=yes", "ProtectSystem=strict",
         "ProtectHome=yes", "PrivateTmp=yes", "MemoryDenyWriteExecute=yes",
         "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX", "RestrictNamespaces=yes",
-        "LockPersonality=yes", "WatchdogSec=30s", "Restart=on-failure", "MemoryMax=16M",
+        "LockPersonality=yes", "WatchdogSec=30s", "Restart=on-failure", "MemoryMax=128M",
         "User=hpwd", "EnvironmentFile=/etc/new_hpw/psk.env",
     ] {
         assert!(hpwd.contains(req), "missing directive: {req}");
@@ -98,46 +111,17 @@ fn systemd_units_enforce_hardening_and_reject_injection() {
     };
     let srv = render_pq_server_unit(&srv_cfg).expect("server unit");
     assert!(srv.contains("ExecStart=/usr/local/bin/new_hpw --serve [::]:443"));
-    assert!(srv.contains("DynamicUser=yes") && srv.contains("MemoryMax=32M"));
+    assert!(srv.contains("DynamicUser=yes") && srv.contains("MemoryMax=256M"));
     assert!(srv.contains("CapabilityBoundingSet=CAP_NET_BIND_SERVICE") && !srv.contains("CAP_NET_ADMIN"));
-    assert!(srv.contains("RestrictAddressFamilies=AF_INET AF_INET6"));
+    assert!(srv.contains("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"));
 
     let mut bad = cfg.clone();
     bad.exec_path = "/usr/bin/hpwd\nExecStartPost=/bin/sh".into();
     assert!(matches!(render_hpwd_unit(&bad), Err(OsNetError::InvalidInput(_))));
+    let mut bad_dash = cfg.clone();
+    bad_dash.session_id = "-evil".into();
+    assert!(matches!(render_hpwd_unit(&bad_dash), Err(OsNetError::InvalidInput(_))));
     let mut bad_nul = cfg;
     bad_nul.session_id = "ok\0evil".into();
     assert!(matches!(render_hpwd_unit(&bad_nul), Err(OsNetError::InvalidInput(_))));
-}
-
-#[test]
-fn linux_proxy_plan_and_sd_notify_validate_safely() {
-    let plan = LinuxProxyPlan {
-        http_proxy: Some("http://127.0.0.1:10809".into()),
-        https_proxy: Some("http://[::1]:10809".into()),
-        socks_proxy: Some("socks5://127.0.0.1:10808".into()),
-        no_proxy: "localhost,127.0.0.1,::1".into(),
-    };
-    assert!(plan.render_env_exports().contains("export http_proxy='http://127.0.0.1:10809'"));
-    let cmds = plan.gsettings_commands();
-    assert!(cmds.iter().any(|c| c.as_slice() == ["gsettings", "set", "org.gnome.system.proxy", "mode", "manual"]));
-    assert!(cmds.iter().any(|c| c.as_slice() == ["gsettings", "set", "org.gnome.system.proxy.https", "host", "::1"]));
-    let mut guard = LinuxProxyGuard::activate(&plan, true).expect("dry-run proxy guard");
-    assert!(guard.is_active() && guard.is_dry_run());
-    guard.restore().expect("restore");
-    assert!(!guard.is_active());
-    assert_eq!(LinuxProxyPlan::default().gsettings_commands(), vec![gsettings_reset_command()]);
-
-    let bad = LinuxProxyPlan { http_proxy: Some("http://127.0.0.1:8080;id".into()), ..Default::default() };
-    assert!(matches!(bad.validate(), Err(OsNetError::InvalidInput(_))));
-    assert!(bad.render_env_exports().is_empty());
-
-    assert_eq!(format_sd_status("Tunnel active").unwrap(), "STATUS=Tunnel active");
-    assert!(matches!(format_sd_status("bad\nline"), Err(OsNetError::InvalidInput(_))));
-    assert!(matches!(sd_notify(""), Err(OsNetError::InvalidInput(_))));
-    assert!(matches!(sd_notify("READY=1\0"), Err(OsNetError::InvalidInput(_))));
-    if std::env::var_os("NOTIFY_SOCKET").is_none() {
-        assert!(!sd_notify_ready().unwrap() && !sd_notify_status("ok").unwrap());
-        assert!(!sd_notify_watchdog().unwrap() && !sd_notify_stopping().unwrap());
-    }
 }

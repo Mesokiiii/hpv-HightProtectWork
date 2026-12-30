@@ -1,11 +1,14 @@
-//! Dual-hash atomic binary staging (`.tmp` + `sync_all` -> `.staged`) and pre-apply network heal.
+//! Dual-hash atomic binary staging (random `.tmp` + `sync_all` + `+x` -> `.staged`) and heal.
 
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::os::net::resilience::heal::heal_network_state;
 use crate::os::net::OsNetError;
+use crate::updater::core_mgr::staging_fs::{
+    apply_exec_mode, symlink_meta_opt, sync_parent_dir, unique_temp_path, write_synced_new,
+};
 use crate::updater::error::UpdateError;
 use crate::updater::manifest::format::{ReleaseManifest, SemVer};
 use crate::updater::manifest::verify::{verify_asset_bytes, verify_asset_file};
@@ -21,8 +24,8 @@ pub struct StagedArtifact {
     pub blake3: [u8; 32],
 }
 
-/// Verifies exact length, constant-time dual hashes (`SHA3-512` + `BLAKE3`), and binary format,
-/// then atomically writes `stage_dir/<safe_name>.tmp` + `sync_all()` + rename -> `.staged`.
+/// Verifies exact length, constant-time dual hashes (`SHA3-512` + `BLAKE3`), and target binary
+/// format, then atomically writes random `.tmp` + `sync_all()` + `+x` -> `<safe_name>.staged`.
 pub fn verify_and_stage_artifact(
     manifest: &ReleaseManifest,
     asset_index: usize,
@@ -36,24 +39,31 @@ pub fn verify_and_stage_artifact(
 
     let safe_name = sanitize_stage_name(&asset.name)?;
     fs::create_dir_all(stage_dir)?;
-    let tmp_path = stage_dir.join(format!("{safe_name}.tmp"));
+    let tmp_path = unique_temp_path(stage_dir, safe_name, "tmp")?;
     let staged_path = stage_dir.join(format!("{safe_name}.staged"));
 
-    let _ = fs::remove_file(&tmp_path);
-    write_synced_file(&tmp_path, raw_bytes)?;
+    write_synced_new(&tmp_path, raw_bytes)?;
 
+    if let Err(err) = apply_exec_mode(&tmp_path, None) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     if let Err(err) = verify_asset_file(&tmp_path, asset) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
 
-    if staged_path.exists() {
-        let _ = fs::remove_file(&staged_path);
+    if let Some(meta) = symlink_meta_opt(&staged_path)? {
+        if !meta.file_type().is_file() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(UpdateError::InvalidAsset("staged path is not a regular file"));
+        }
     }
     if let Err(err) = fs::rename(&tmp_path, &staged_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(UpdateError::from(err));
     }
+    sync_parent_dir(&staged_path);
 
     if let Err(err) = verify_asset_file(&staged_path, asset) {
         let _ = fs::remove_file(&staged_path);
@@ -79,6 +89,8 @@ fn sanitize_stage_name(name: &str) -> Result<&str, UpdateError> {
         && name != "."
         && name != ".."
         && !name.contains("..")
+        && !name.ends_with('.')
+        && !name.ends_with(' ')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
@@ -86,16 +98,6 @@ fn sanitize_stage_name(name: &str) -> Result<&str, UpdateError> {
         return Err(UpdateError::InvalidAsset("unsafe asset filename for staging"));
     }
     Ok(name)
-}
-
-fn write_synced_file(path: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
-    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-    if let Err(err) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-        drop(f);
-        let _ = fs::remove_file(path);
-        return Err(UpdateError::from(err));
-    }
-    Ok(())
 }
 
 #[inline]

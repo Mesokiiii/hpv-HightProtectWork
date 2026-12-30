@@ -42,12 +42,16 @@ pub struct NetStateJournal {
 }
 
 impl NetStateJournal {
-    /// Serializes this journal into a deterministic LE binary frame with trailing CRC32C.
-    pub fn encode(&self) -> Vec<u8> {
-        let cap = MIN_JOURNAL_BYTES
-            + self.tun_ifname.len() + self.server_ip.len()
-            + self.orig_proxy_server.len() + self.orig_proxy_bypass.len();
-        let mut buf = Vec::with_capacity(cap);
+    /// Serializes this journal with strict length checks (never silently truncating fields).
+    pub fn try_encode(&self) -> Result<Vec<u8>, OsNetError> {
+        let fields = [&self.tun_ifname, &self.server_ip, &self.orig_proxy_server, &self.orig_proxy_bypass];
+        let mut total = MIN_JOURNAL_BYTES;
+        for s in fields {
+            if s.len() > u16::MAX as usize { return Err(OsNetError::InvalidInput("net_state.journal field exceeds u16::MAX bytes")); }
+            total = total.checked_add(s.len()).filter(|&n| n <= MAX_JOURNAL_BYTES)
+                .ok_or(OsNetError::InvalidInput("net_state.journal exceeds 4096 bytes"))?;
+        }
+        let mut buf = Vec::with_capacity(total);
         buf.extend_from_slice(&JOURNAL_MAGIC);
         buf.extend_from_slice(&JOURNAL_VERSION.to_le_bytes());
         buf.extend_from_slice(&0u16.to_le_bytes());
@@ -56,12 +60,13 @@ impl NetStateJournal {
         buf.extend_from_slice(&self.boot_epoch_secs.to_le_bytes());
         buf.extend_from_slice(&self.server_port.to_le_bytes());
         buf.extend_from_slice(&[u8::from(self.orig_proxy_enabled), 0u8]);
-        for s in [&self.tun_ifname, &self.server_ip, &self.orig_proxy_server, &self.orig_proxy_bypass] {
-            push_str(&mut buf, s);
-        }
+        for s in fields { push_str(&mut buf, s)?; }
         buf.extend_from_slice(&crc32c(&buf).to_le_bytes());
-        buf
+        Ok(buf)
     }
+
+    /// Serializes this journal into a deterministic LE binary frame with trailing CRC32C.
+    pub fn encode(&self) -> Vec<u8> { self.try_encode().expect("NetStateJournal exceeds encoding bounds") }
 
     /// Decodes and validates magic, version, size bounds, CRC32C, and UTF-8 fields.
     pub fn decode(bytes: &[u8]) -> Result<Self, OsNetError> {
@@ -98,36 +103,26 @@ impl NetStateJournal {
 
     /// Atomically persists this journal (`tmp` + `sync_all` + `rename`), enforcing `<= 4096 B`.
     pub fn save_atomic(&self, data_dir: &Path) -> Result<PathBuf, OsNetError> {
-        let bytes = self.encode();
-        if bytes.len() > MAX_JOURNAL_BYTES {
-            return Err(OsNetError::InvalidInput("net_state.journal exceeds 4096 bytes"));
-        }
-        journal_io::write_atomic(data_dir, &bytes)
+        journal_io::write_atomic(data_dir, &self.try_encode()?)
     }
-
     /// Loads and verifies `net_state.journal` from `data_dir`, returning `Ok(None)` if absent.
     pub fn load(data_dir: &Path) -> Result<Option<Self>, OsNetError> {
         journal_io::read_file(data_dir)?.map(|b| Self::decode(&b)).transpose()
     }
-
     /// Idempotently removes `net_state.journal` from `data_dir`.
-    pub fn remove(data_dir: &Path) -> Result<(), OsNetError> {
-        journal_io::remove_file(data_dir)
-    }
-
+    pub fn remove(data_dir: &Path) -> Result<(), OsNetError> { journal_io::remove_file(data_dir) }
     /// Returns `true` if the owning PID exited or the host rebooted since recording this journal.
     #[inline]
     pub fn is_orphaned(&self, current_boot_epoch_secs: u64) -> bool {
-        !is_pid_alive(self.owner_pid)
-            || self.boot_epoch_secs.abs_diff(current_boot_epoch_secs) > BOOT_DRIFT_SECS
+        !is_pid_alive(self.owner_pid) || self.boot_epoch_secs.abs_diff(current_boot_epoch_secs) > BOOT_DRIFT_SECS
     }
 }
 
-fn push_str(buf: &mut Vec<u8>, s: &str) {
-    let b = s.as_bytes();
-    let len = b.len().min(u16::MAX as usize);
-    buf.extend_from_slice(&(len as u16).to_le_bytes());
-    buf.extend_from_slice(&b[..len]);
+fn push_str(buf: &mut Vec<u8>, s: &str) -> Result<(), OsNetError> {
+    let len = u16::try_from(s.len()).map_err(|_| OsNetError::InvalidInput("net_state.journal field exceeds u16::MAX bytes"))?;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(s.as_bytes());
+    Ok(())
 }
 
 fn read_str(body: &[u8], pos: &mut usize) -> Result<String, OsNetError> {

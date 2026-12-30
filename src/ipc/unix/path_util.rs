@@ -69,18 +69,37 @@ pub fn format_unix_socket_path(runtime_dir: &Path, session_id: &str) -> Result<P
     Ok(full)
 }
 
-/// Resolves the private IPC runtime directory (`$XDG_RUNTIME_DIR/new_hpw`, else
-/// `/run/new_hpw` when root, else `/tmp/new_hpw-<uid>`).
+/// Resolves the private IPC runtime directory (`$XDG_RUNTIME_DIR/new_hpw` when owned
+/// by `euid`, mode `0700`/no group-other bits, and not a symlink; else `/run/new_hpw`
+/// when root, else `/tmp/new_hpw-<uid>`).
 pub fn default_runtime_dir() -> PathBuf {
-    let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
-    resolve_runtime_dir(xdg.as_deref(), effective_euid())
+    let euid = effective_euid();
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok().filter(|raw| {
+        #[cfg(unix)]
+        { is_safe_xdg_dir(Path::new(raw), euid) }
+        #[cfg(not(unix))]
+        { let _ = (raw, euid); false }
+    });
+    resolve_runtime_dir(xdg.as_deref(), euid)
+}
+
+#[cfg(unix)]
+pub(crate) fn is_safe_xdg_dir(path: &Path, euid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink()
+        && meta.file_type().is_dir()
+        && meta.uid() == euid
+        && (meta.mode() & 0o077) == 0
 }
 
 pub(crate) fn resolve_runtime_dir(xdg_runtime_dir: Option<&str>, euid: u32) -> PathBuf {
     if let Some(raw) = xdg_runtime_dir {
         if raw.starts_with('/')
             && !raw.bytes().any(|b| b == 0)
-            && !raw.split('/').any(|seg| seg == "..")
+            && !raw.split('/').any(|seg| seg == ".." || seg == ".")
         {
             let trimmed = raw.trim_end_matches('/');
             return if trimmed.is_empty() {

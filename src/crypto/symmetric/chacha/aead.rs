@@ -7,6 +7,14 @@ use crate::crypto::symmetric::AeadError;
 use crate::lowlevel::ct::compare::ct_eq_slice;
 use crate::lowlevel::memory::zeroize::{zeroize_slice, Zeroize};
 
+/// RFC 8439 max plaintext/ciphertext length (`(2^32 - 1) * 64` bytes; counter 0 reserved for OTK).
+const MAX_CHACHA_PT_LEN: u64 = ((1u64 << 32) - 1) * 64;
+
+#[inline(always)]
+fn check_chacha_pt_len(len: usize) {
+    assert!((len as u64) <= MAX_CHACHA_PT_LEN, "ChaCha20-Poly1305 length exceeds RFC 8439 limit");
+}
+
 fn poly1305_aead_tag_with_otk(otk: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
     let mut mac = Poly1305::new(otk);
     mac.update(aad);
@@ -32,6 +40,7 @@ fn poly1305_aead_tag(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ciphertext: &
 pub fn chacha20_poly1305_seal_in_place(
     key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], buf: &mut [u8],
 ) -> [u8; 16] {
+    check_chacha_pt_len(buf.len());
     let mut otk = chacha20_otk_and_xor(key, nonce, buf);
     let tag = poly1305_aead_tag_with_otk(&otk, aad, buf);
     otk.zeroize();
@@ -43,6 +52,7 @@ pub fn chacha20_poly1305_seal_in_place(
 pub fn chacha20_poly1305_open_in_place(
     key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], buf: &mut [u8], tag: &[u8; 16],
 ) -> Result<(), AeadError> {
+    check_chacha_pt_len(buf.len());
     let mut expected = poly1305_aead_tag(key, nonce, aad, buf);
     let valid = ct_eq_slice(&expected, tag);
     expected.zeroize();
@@ -92,6 +102,7 @@ pub fn open_split(
     if out_body.len().checked_add(16) != Some(ct.len()) {
         return Err(AeadError::BufferTooSmall);
     }
+    check_chacha_pt_len(ct.len());
     let (mut subkey, mut sub_nonce) = xchacha20_subkey_and_nonce(key, nonce);
     let mut expected = poly1305_aead_tag(&subkey, &sub_nonce, aad, ct);
     let valid = ct_eq_slice(&expected, tag);

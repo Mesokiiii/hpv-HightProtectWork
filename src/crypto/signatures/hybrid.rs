@@ -1,11 +1,10 @@
 //! Dual Classical + Post-Quantum Hybrid Signature Suite (Ed25519 + WOTS+/Merkle SHAKE256).
 //! Verification succeeds ONLY when BOTH the Ed25519 and hash-based PQ signatures verify.
 
-use core::sync::atomic::{AtomicU8, Ordering};
 use crate::crypto::hash::Shake256;
 use crate::lowlevel::memory::Zeroize;
 use super::ed25519::{self, Ed25519Public, Ed25519Secret, Ed25519Sig};
-use super::hashbased::{self, PqHashPublic, PqHashSecret, PqHashSig, MERKLE_LEAVES, PQ_SIG_LEN};
+use super::hashbased::{self, PqHashPublic, PqHashSecret, PqHashSig, PQ_SIG_LEN};
 use super::SigError;
 
 /// Serialized byte length of `HybridVerifyingKey` (`32` Ed25519 + `64` PQ = `96`).
@@ -15,17 +14,10 @@ pub const HYBRID_SIG_LEN: usize = 64 + PQ_SIG_LEN;
 
 const DOM_HYBRID_KEYGEN: &[u8] = b"NHPW-HYBRID-SIG-KEYGEN-V1";
 
-/// Dual Ed25519 + Hash-Based PQ signing key with atomic one-time leaf counter.
+/// Dual Ed25519 + Hash-Based PQ signing key sharing `PqHashSecret`'s atomic leaf-use bitmap.
 pub struct HybridSigningKey {
     ed: Ed25519Secret,
     pq: PqHashSecret,
-    next_leaf: AtomicU8,
-}
-
-impl Drop for HybridSigningKey {
-    fn drop(&mut self) {
-        self.next_leaf.store(MERKLE_LEAVES as u8, Ordering::SeqCst);
-    }
 }
 
 /// Dual verifying key (`Ed25519Public` + `PqHashPublic`, 96 bytes serialized).
@@ -57,7 +49,7 @@ impl HybridSigningKey {
         let (ed, pq) = (Ed25519Secret::from_seed(&ed_seed), PqHashSecret::keygen(&pq_seed));
         ed_seed.zeroize();
         pq_seed.zeroize();
-        Self { ed, pq, next_leaf: AtomicU8::new(0) }
+        Self { ed, pq }
     }
 
     #[inline]
@@ -70,21 +62,16 @@ impl HybridSigningKey {
 
     #[inline]
     pub fn remaining_leaves(&self) -> u8 {
-        (MERKLE_LEAVES as u8).saturating_sub(self.next_leaf.load(Ordering::Acquire))
+        self.pq.remaining_leaves()
     }
 
     /// Signs `msg` using the next unused Merkle leaf atomically (`&self`, thread-safe).
     pub fn sign(&self, msg: &[u8]) -> Result<HybridSignature, SigError> {
-        let leaf = self
-            .next_leaf
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                if (cur as usize) < MERKLE_LEAVES { Some(cur + 1) } else { None }
-            })
-            .map_err(|_| SigError::LeavesExhausted)?;
-        self.sign_with_leaf(leaf, msg)
+        let leaf = self.pq.claim_next_leaf()?;
+        Ok(HybridSignature { ed25519: self.ed.sign(msg), pq: self.pq.sign_claimed_leaf(leaf, msg)? })
     }
 
-    /// Signs `msg` using an explicit Merkle `leaf_idx` in `0..16`.
+    /// Signs `msg` using an explicit Merkle `leaf_idx` in `0..16`, rejecting reuse.
     pub fn sign_with_leaf(&self, leaf_idx: u8, msg: &[u8]) -> Result<HybridSignature, SigError> {
         Ok(HybridSignature { ed25519: self.ed.sign(msg), pq: self.pq.sign(leaf_idx, msg)? })
     }

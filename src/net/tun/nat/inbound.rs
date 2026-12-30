@@ -18,6 +18,9 @@ impl<const CAP: usize> TunNatEngine<CAP> {
         now_ms: u64,
     ) -> Result<Option<InboundNatResult>, TunError> {
         let mut ip = Ipv4PacketMut::parse(pkt).map_err(|_| TunError::MalformedPacket)?;
+        if ip.as_packet().more_fragments() || ip.as_packet().frag_offset() != 0 {
+            return Err(TunError::MalformedPacket);
+        }
         let old_src = ip.src_ip();
         let old_dst = ip.dst_ip();
         let proto = ip.protocol();

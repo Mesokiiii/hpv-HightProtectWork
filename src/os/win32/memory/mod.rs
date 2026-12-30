@@ -1,5 +1,8 @@
 //! RAM-pinned secret memory (`VirtualLock`), working-set trimming, and compiler-barrier zeroization.
 
+mod region;
+#[cfg(windows)]
+mod region_win;
 pub mod vlock;
 pub mod working_set;
 pub mod zeroize;

@@ -3,6 +3,7 @@
 //! Enforces strict redaction on all control-plane responses: raw proxy UUIDs, passwords,
 //! private keys, Reality secrets, and raw subscription URLs are never serialized over IPC.
 
+use super::secret_redact::{redact_sensitive_text, redact_uris};
 use crate::app::daemon::controller::DaemonController;
 use crate::app::daemon::service::default_data_dir;
 use crate::app::theme::ThemeStore;
@@ -53,25 +54,28 @@ impl DaemonController {
     }
 
     fn handle_import_sub(&mut self, url: &str, hwid: Option<String>) -> IpcResponse {
-        let opts = SubscriptionRequestOptions { hwid, ..SubscriptionRequestOptions::default() };
+        self.sync_profiles_from_wal();
+        let v2 = self.profiles.settings_v2_or_default();
+        let ua = if v2.v2_persisted && !v2.custom_sub_ua.trim().is_empty() { v2.custom_sub_ua }
+            else { self.profiles.settings().custom_sub_ua.clone() };
+        let mut opts = SubscriptionRequestOptions { hwid, ..SubscriptionRequestOptions::default() };
+        if !ua.trim().is_empty() { opts.user_agent = ua; }
         match self.import_subscription_with_options(url, &opts) {
             Ok((_, summary)) => IpcResponse::Ok { message: summary },
-            Err(err) => IpcResponse::Error { code: 400, message: err },
+            Err(err) => IpcResponse::Error { code: 400, message: redact_sensitive_text(&redact_uris(&err), &[]) },
         }
     }
-
     fn handle_import_uri(&mut self, uri: &str) -> IpcResponse {
         match self.import_uri(uri) {
             Ok(prof) => IpcResponse::Ok { message: format!("Imported profile '{}' ({})", prof.name, prof.id) },
-            Err(err) => IpcResponse::Error { code: 400, message: err },
+            Err(err) => IpcResponse::Error { code: 400, message: redact_sensitive_text(&redact_uris(&err), &[]) },
         }
     }
-
     fn handle_delete_profile(&mut self, profile_id: &str) -> IpcResponse {
         self.sync_profiles_from_wal();
         match self.profiles.remove_profile(profile_id) {
             Ok(true) => {
-                if self.active_profile.as_deref() == Some(profile_id) { self.teardown_session(); }
+                if self.active_profile.as_deref() == Some(profile_id) { let _ = self.teardown_session(); }
                 self.last_message = format!("Deleted profile {profile_id}");
                 IpcResponse::Ok { message: self.last_message.clone() }
             }
@@ -140,7 +144,7 @@ fn redact_sub_entry(entry: &SubscriptionEntry) -> RedactedSubscription {
         announce: m.announce.clone(), announce_url: m.announce_url.clone(),
         theme_url: m.theme_url.clone(), routing_url: m.routing_url.clone(),
         profile_icon_url: m.profile_icon_url.clone(), renew_url: m.renew_url.clone(),
-        fallback_url: m.fallback_url.clone(), provider_id: m.provider_id.clone(),
+        fallback_url: None, provider_id: m.provider_id.clone(),
         hwid_required: m.hwid_required, hide_settings: m.hide_settings, update_always: m.update_always,
     }
 }

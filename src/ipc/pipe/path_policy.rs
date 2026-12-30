@@ -98,8 +98,8 @@ impl AllowedPeerPolicy {
 /// Normalizes a Windows absolute path to lowercase backslash form, rejecting
 /// basename-only paths, UNC network paths, NUL bytes, and `..` traversal.
 pub fn normalize_win_path(raw: &str) -> Result<String, IpcError> {
-    if raw.is_empty() || raw.bytes().any(|b| b == 0) {
-        return Err(IpcError::PeerRejected("empty or NUL path".into()));
+    if raw.is_empty() || raw.bytes().any(|b| b < 0x20) {
+        return Err(IpcError::PeerRejected("empty or control-char path".into()));
     }
     let stripped = raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix(r"\??\")).unwrap_or(raw);
     let mut norm = stripped.replace('/', "\\").to_ascii_lowercase();
@@ -107,34 +107,27 @@ pub fn normalize_win_path(raw: &str) -> Result<String, IpcError> {
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
         return Err(IpcError::PeerRejected(format!("path '{raw}' must be an absolute drive-rooted path")));
     }
-    if norm.split('\\').any(|comp| comp == "..") {
-        return Err(IpcError::PeerRejected("path traversal '..' rejected".into()));
+    if b[2..].contains(&b':') {
+        return Err(IpcError::PeerRejected("alternate data stream ':' rejected".into()));
     }
-    while norm.len() > 3 && norm.ends_with('\\') {
-        norm.pop();
+    while norm.len() > 3 && norm.ends_with('\\') { norm.pop(); }
+    if norm[3..].split('\\').any(|c| c == ".." || c == "." || c.ends_with('.') || c.ends_with(' ')) {
+        return Err(IpcError::PeerRejected("path traversal or trailing dot/space rejected".into()));
     }
     Ok(norm)
 }
 
 fn normalize_nonempty<I: IntoIterator<Item = S>, S: AsRef<str>>(paths: I) -> Result<Vec<String>, IpcError> {
     let mut norm = Vec::new();
-    for p in paths {
-        norm.push(normalize_win_path(p.as_ref())?);
-    }
-    if norm.is_empty() {
-        return Err(IpcError::PeerRejected("empty peer allowlist".into()));
-    }
+    for p in paths { norm.push(normalize_win_path(p.as_ref())?); }
+    if norm.is_empty() { return Err(IpcError::PeerRejected("empty peer allowlist".into())); }
     Ok(norm)
 }
 
 fn validate_win_basename(name: &str) -> Result<(), IpcError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.bytes().any(|b| b == 0 || b == b'\\' || b == b'/' || b == b':')
-    {
-        return Err(IpcError::PeerRejected(format!("invalid peer executable name '{name}'")));
-    }
+    let bad = name.is_empty() || name == "." || name == ".." || name.ends_with('.') || name.ends_with(' ')
+        || name.bytes().any(|b| b < 0x20 || b == b'\\' || b == b'/' || b == b':');
+    if bad { return Err(IpcError::PeerRejected(format!("invalid peer executable name '{name}'"))); }
     Ok(())
 }
 

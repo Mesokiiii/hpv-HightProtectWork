@@ -1,5 +1,6 @@
 //! Volatile secret zeroization trait and slice/array helpers.
 
+use core::mem::MaybeUninit;
 use core::ptr::write_volatile;
 use core::sync::atomic::{compiler_fence, Ordering};
 
@@ -108,10 +109,19 @@ impl<const M: usize, const N: usize> Zeroize for [[u32; M]; N] {
     }
 }
 
+#[inline(never)]
+fn zeroize_maybe_uninit(buf: &mut [MaybeUninit<u8>]) {
+    for b in buf.iter_mut() {
+        // SAFETY: Writing through `as_mut_ptr` initializes each byte without reading uninit data.
+        unsafe { write_volatile(b.as_mut_ptr(), 0u8) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 impl Zeroize for Vec<u8> {
     #[inline]
     fn zeroize(&mut self) {
-        zeroize_slice(self.as_mut_slice());
         self.clear();
+        zeroize_maybe_uninit(self.spare_capacity_mut());
     }
 }

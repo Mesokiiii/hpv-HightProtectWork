@@ -2,12 +2,16 @@
 //! hardened `systemd` unit generation, pure-Rust `sd_notify`, and desktop/env proxy guard.
 
 pub mod nftables;
+mod nftables_exec;
 pub mod proxy;
+mod proxy_exec;
 pub mod sd_notify;
 pub mod systemd;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_proxy_sd;
 
 pub use nftables::{
     render_nft_apply_script, render_nft_rollback_script, NftKillSwitch, NftKillSwitchConfig,
