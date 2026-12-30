@@ -4,6 +4,13 @@ All notable changes to **HPW (`new_hpw`)** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-31
+
+### Fixed
+- **Xray 26.11.9 Startup Crash (`::ffff:` CIDRs):** Removed invalid IPv4-mapped IPv6 CIDRs (`::ffff:0:0/96`, `::ffff:127.0.0.0/104`, `::ffff:169.254.169.254/128`) rejected by Xray's `common/geodata` parser (`CIDR prefix length exceeds max 32`) in Proxy and TUN configs; fixed IPv6 `::/0` block placement ahead of catch-all rules, allowed UI `dnsMode` (`ipv4`/`ipv6`/`both`) in `XrayExtraOptions`, and preserved provider `freedom` `fragment` outbounds.
+- **Cross-Origin Subscription HWID Redirects:** Preserved opt-in per-subscription `X-HWID` and `X-Device-*` headers across validated public `https://` redirects (e.g. `provider.pro/setup.php` -> `sub.panel.info`) while still stripping `Authorization`, `Proxy-Authorization`, `Cookie`, and `X-HPW-*`, fixing false `"Приложение не поддерживается"` stub responses on redirector-backed VPN panels.
+- **Connect Screen Layout & UX:** Hid `#liveStats` while disconnected so the left column fits cleanly inside the default `1080×720` window without clipping bottom rows; refined `#quickRuBypassBtn` into a compact inline toggle that applies immediately while connected; fixed `#currentIp` visibility when ping is empty; removed duplicate/misleading subtitles on stub rows; clarified Kill Switch standby label when TUN mode is already selected.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
@@ -46,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Post-quantum hybrid-signed auto-updater (`Ed25519 + WOTS+/Merkle`, dual `SHA3-512 + BLAKE3` digests, anti-downgrade SemVer; offline stateful signing required for `WOTS+` keys) and Windows self-extracting SFX installer.
 - Provider ecosystem (`partner-kit/`): `newhpw://crypt1/` onboarding links (Tier A obfuscation + Ed25519 authenticity; Tier B PQ encryption for subscription payloads), sandboxed `.hpwtheme` CSS/SVG bundles, signed `.hpwroute` split-routing rulesets, and scoped unlinkable HWID auth.
 
+[0.3.1]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.3.0
 [0.2.1]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mesokiiii/hpv-HightProtectWork/releases/tag/v0.2.0

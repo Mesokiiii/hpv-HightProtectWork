@@ -74,6 +74,10 @@ function renderQuickRuToggle() {
 }
 
 function renderLiveStats() {
+  const box = $('#liveStats');
+  const active = state.status === 'connected';
+  if (box) box.hidden = !active;
+  if (!active) return;
   const rxEl = $('#statRx');
   const txEl = $('#statTx');
   const connsEl = $('#statConns');
@@ -230,13 +234,15 @@ export function renderConnectCard() {
     clear(isoSlot);
     isoSlot.appendChild(flagNode(srv, true));
   }
-  if (countryEl) countryEl.textContent = needsDeviceBind ? sub.name : serverTitle(srv);
+  const titleText = needsDeviceBind ? sub.name : serverTitle(srv);
+  if (countryEl) countryEl.textContent = titleText;
   if (cityEl) {
-    cityEl.textContent = needsDeviceBind
+    const rawSub = needsDeviceBind
       ? t('connect.deviceBindNeeded')
       : srv.auto
         ? srv.balancerTypes || balLabel(state.settings.balancer)
         : serverSub(srv, sub);
+    cityEl.textContent = rawSub && rawSub !== titleText ? rawSub : '';
   }
   if (pingEl) {
     pingEl.textContent =
@@ -446,13 +452,16 @@ function buildServerRow(srv, sub, handlers) {
   const cls = `server-row${selected ? ' selected' : ''}${srv.stub ? ' is-stub' : ''}${srv.auto ? ' is-auto' : ''}`;
   const disabled = Boolean(srv.stub || state.switchingServer);
 
+  const titleText = serverTitle(srv);
+  const subText = serverSub(srv, sub);
   const nameRow = el(
     'div',
     { class: 'server-name' },
-    serverTitle(srv),
+    titleText,
     srv.auto ? el('span', { class: 'auto-badge' }, t('common.auto')) : null
   );
-  const cityRow = el('div', { class: 'server-city' }, serverSub(srv, sub));
+  const cityRow =
+    subText && subText !== titleText ? el('div', { class: 'server-city' }, subText) : null;
   const left = el('div', { class: 'server-left' }, flagNode(srv, false), el('div', null, nameRow, cityRow));
 
   let right;

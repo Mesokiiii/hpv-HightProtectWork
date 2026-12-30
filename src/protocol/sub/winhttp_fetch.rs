@@ -139,11 +139,11 @@ mod tests {
         let cur = parse_http_url("https://panel.example/a/setup.php?x=1").unwrap();
         assert_eq!(extract_location_header("HTTP/1.1 302\r\nLocation: https://sub.connecti24.info/t\r\n"), Some("https://sub.connecti24.info/t"));
         assert_eq!(resolve_redirect_target(&cur, "/v2/sub").unwrap(), "https://panel.example/v2/sub");
-        for bad in ["https://127.0.0.1/s", "https://169.254.169.254/latest", "http://sub.connecti24.info/t", "https://localhost/x"] {
-            assert!(resolve_redirect_target(&cur, bad).is_err());
-        }
-        let mut h = vec![("Accept".into(), "*/*".into()), ("X-HWID".into(), "d1".into()), ("X-HPW-Token".into(), "t".into()), ("Cookie".into(), "s=1".into())];
+        for bad in ["https://127.0.0.1/s", "https://169.254.169.254/latest", "http://sub.connecti24.info/t", "https://localhost/x"] { assert!(resolve_redirect_target(&cur, bad).is_err()); }
+        let mut h = vec![("Accept".into(), "*/*".into()), ("X-HWID".into(), "d1".into()), ("X-Device-OS".into(), "Windows".into()), ("X-HPW-Token".into(), "t".into()), ("Authorization".into(), "Bearer x".into()), ("Cookie".into(), "s=1".into())];
         strip_sensitive_headers(&mut h);
-        assert_eq!(h, vec![("Accept".into(), "*/*".into())]);
+        assert_eq!(h, vec![("Accept".into(), "*/*".into()), ("X-HWID".into(), "d1".into()), ("X-Device-OS".into(), "Windows".into())]);
+        let r = opts_for_redirect("https://comfyvpn.pro/setup.php", "https://sub.connecti24.info/t", &SubscriptionRequestOptions { hwid: Some("d1".into()), extra_headers: vec![("Cookie".into(), "a=1".into())], ..def });
+        assert_eq!((r.hwid.as_deref(), r.extra_headers.len()), (Some("d1"), 0));
     }
 }

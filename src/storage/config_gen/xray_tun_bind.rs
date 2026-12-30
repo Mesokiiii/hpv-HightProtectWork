@@ -87,7 +87,10 @@ fn ensure_tun_dns_and_rules(root: &mut Vec<(String, J)>, pinned: &[(String, Vec<
         obj_str_ci(o, "outboundTag").is_some_and(|t| t.eq_ignore_ascii_case("block"))
             && obj_get_ci(o, "ip").and_then(J::as_array).is_some_and(|a| a.iter().any(|v| v.as_str() == Some("::/0")))
     })) {
-        let idx = rules.len().saturating_sub(1);
+        let idx = rules.iter().position(|r| r.as_object().is_some_and(|o| {
+            obj_str_ci(o, "network").is_some_and(|n| n.eq_ignore_ascii_case("tcp,udp"))
+                && obj_get_ci(o, "ip").is_none() && obj_get_ci(o, "domain").is_none()
+        })).unwrap_or_else(|| rules.len().saturating_sub(1));
         rules.insert(idx, J::Object(vec![
             ("type".into(), J::Str("field".into())), ("ip".into(), J::Array(vec![J::Str("::/0".into())])), ("outboundTag".into(), J::Str("block".into())),
         ]));

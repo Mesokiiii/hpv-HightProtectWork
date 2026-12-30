@@ -8,7 +8,7 @@ use crate::storage::config_gen::xray_raw_guard::{find_ci, has_duplicate_ci_keys,
 use crate::storage::config_gen::xray_raw_parts::{clean_str, is_clean_text, push_opt};
 use crate::storage::StorageError;
 
-const RESERVED_TAGS: &[&str] = &["direct", "block", "fragment"];
+const RESERVED_TAGS: &[&str] = &["direct", "block"];
 const RESERVED_INBOUNDS: &[&str] = &["socks", "http", "socks-in", "http-in", "dns-proxy"];
 const PASSTHROUGH_BANNED: &[&str] = &[
     "tlsSettings", "masterKeyLog", "certificates", "disableSystemRoot",
@@ -47,6 +47,7 @@ pub(crate) fn is_safe_dns_addr(s: &str) -> bool {
 /// Validates outbound `tag` and `settings` against reserved hijacks and non-public server addresses.
 pub(crate) fn validate_outbound_target(proto: &str, tag: Option<&str>, settings: Option<&J>) -> bool {
     if tag.is_some_and(is_reserved_tag) { return false; }
+    if tag.is_some_and(|t| t.eq_ignore_ascii_case("fragment")) && proto != "freedom" { return false; }
     if proto == "dns" && tag.is_some_and(is_reserved_inbound_tag) { return false; }
     let Some(set) = settings else { return proto != "loopback"; };
     let Some(obj) = set.as_object().filter(|o| has_safe_obj_keys(o)) else { return false; };

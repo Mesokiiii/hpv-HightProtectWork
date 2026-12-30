@@ -925,7 +925,13 @@ async function toggleQuickRuBypass() {
     syncSidebar();
     return;
   }
-  showToast(t(next === 'ru-direct' ? 'quickRu.enabledToast' : 'quickRu.disabledToast'), 3400);
+  if (state.status === 'connected') {
+    void startConnect({ switching: true, prevServerId: state.selectedServerId });
+  } else if (state.status === 'connecting') {
+    void startConnect();
+  } else {
+    showToast(t(next === 'ru-direct' ? 'quickRu.enabledToast' : 'quickRu.disabledToast'), 2800);
+  }
 }
 
 async function setSetting(key, val) {
@@ -1003,7 +1009,7 @@ async function saveRouteRules(silent = false) {
 function formatPqReport(pq) {
   const mark = (ok) => (ok ? t('report.pqOk') : t('report.pqUnchecked'));
   return [
-    `${t('report.pqCur')}  ${pq.current_version || '0.3.0'}`,
+    `${t('report.pqCur')}  ${pq.current_version || '0.3.1'}`,
     `${t('report.pqNew')}    ${pq.latest_version || '—'}`,
     `${t('report.pqStatus')}          ${pq.status_message || '—'}`,
     '',

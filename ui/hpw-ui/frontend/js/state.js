@@ -131,7 +131,7 @@ export const state = {
   activeThemeUrl: '',
   themes: [],
   pqUpdate: {
-    current_version: '0.3.0',
+    current_version: '0.3.1',
     latest_version: null,
     update_available: false,
     verified: false,
@@ -232,7 +232,7 @@ function mapProfile(p) {
     stub,
     iso: auto || stub ? '' : geo.iso,
     country: auto ? t('common.auto') : stub ? (name || t('connect.stubOutdated')) : geo.country,
-    city: auto ? '' : stub ? t('connect.stubUnsupported') : geo.city,
+    city: auto || stub ? '' : geo.city,
     balancersCount,
     balancerTypes,
     outboundsCount,
@@ -328,7 +328,7 @@ export function relocalizeState() {
       if (srv.auto) {
         srv.country = t('common.auto');
       } else if (srv.stub) {
-        srv.city = t('connect.stubUnsupported');
+        srv.city = '';
       } else {
         const geo = inferGeo(srv.name, srv.host);
         srv.country = geo.country;
@@ -613,6 +613,9 @@ export function serverTitle(srv) {
 
 export function serverSub(srv, sub) {
   if (!srv) return '';
+  if (srv.stub) {
+    return sub && sub.hwid && !sub.hwidAllowed ? t('connect.deviceBindNeeded') : '';
+  }
   if (srv.auto) {
     const count = srv.outboundsCount || realServers(sub).length;
     const strategy = srv.balancerTypes || balLabel(state.settings.balancer);
@@ -639,8 +642,11 @@ export function getKillSwitchMeta() {
       return { state: 'lockdown', label: t('ks.lockdown'), shortLabel: t('ks.lockdownShort'), tone: 'danger' };
     case 'armed':
       return { state: 'armed', label: t('ks.armed'), shortLabel: t('ks.armed'), tone: 'ok' };
-    case 'standby':
-      return { state: 'standby', label: t('ks.standby'), shortLabel: t('ks.standbyShort'), tone: 'warn' };
+    case 'standby': {
+      const tunSelected = !state.connected && state.settings.mode === 'tun';
+      const lbl = tunSelected ? t('ks.standbyReady') : t('ks.standby');
+      return { state: 'standby', label: lbl, shortLabel: tunSelected ? lbl : t('ks.standbyShort'), tone: 'warn' };
+    }
     default:
       return { state: 'off', label: t('ks.off'), shortLabel: t('ks.off'), tone: 'off' };
   }

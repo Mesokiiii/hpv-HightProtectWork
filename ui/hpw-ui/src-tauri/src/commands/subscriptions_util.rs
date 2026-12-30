@@ -22,8 +22,10 @@ pub(super) fn import_local(
     hwid: Option<String>,
 ) -> Result<ActionResultDto, String> {
     let mut ctrl = DaemonController::open(data_dir, true)?;
-    let ua = ctrl.profiles().settings().custom_sub_ua.trim();
-    let user_agent = if ua.is_empty() { DEFAULT_SUB_UA.to_owned() } else { ua.to_owned() };
+    let v2 = ctrl.profiles().settings_v2_or_default();
+    let ua = if v2.v2_persisted && !v2.custom_sub_ua.trim().is_empty() { v2.custom_sub_ua }
+        else { ctrl.profiles().settings().custom_sub_ua.clone() };
+    let user_agent = if ua.trim().is_empty() { DEFAULT_SUB_UA.to_owned() } else { ua };
     let opts = SubscriptionRequestOptions { user_agent, hwid, ..SubscriptionRequestOptions::default() };
     let (_, message) = ctrl.import_subscription_with_options(url, &opts)?;
     Ok(ActionResultDto { ok: true, message })

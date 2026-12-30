@@ -7,7 +7,7 @@ use crate::storage::config_gen::xray_raw_parts::{clean_str, is_clean_text, push_
 /// unspecified, link-local/IMDS, multicast, and broadcast traffic.
 pub(crate) const P0_SAFETY_CIDRS: &[&str] = &[
     "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
-    "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fe80::/10", "ff00::/8",
+    "::/128", "::1/128", "64:ff9b::/96", "fe80::/10", "ff00::/8",
     "224.0.0.0/4", "255.255.255.255/32",
 ];
 
@@ -84,7 +84,7 @@ mod tests {
 
         let p0 = build_p0_safety_floor_rule();
         assert_eq!(p0.get("outboundTag").and_then(J::as_str), Some("direct"));
-        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(14));
+        assert_eq!(p0.get("ip").and_then(J::as_array).map(|a| a.len()), Some(13));
 
         let fr = parse_json(r#"{"Redirect":"127.0.0.1:22","fragment":{"packets":"tlshello"}}"#).unwrap();
         let cleaned = strip_freedom_redirect(&fr).expect("keep fragment");

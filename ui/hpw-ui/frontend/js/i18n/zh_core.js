@@ -59,6 +59,7 @@
     'ks.lockdownShort': '已锁定',
     'ks.armed': '已启用 (WFP)',
     'ks.standby': '待机（需 TUN）',
+    'ks.standbyReady': '连接时启用',
     'ks.standbyShort': '待机 TUN',
     'ks.off': '已关闭',
     'ksBanner.title': 'Kill Switch 已触发 — 网络已阻断',

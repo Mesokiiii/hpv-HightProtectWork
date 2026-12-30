@@ -66,7 +66,7 @@ fn validate_extra_options(opts: &XrayExtraOptions<'_>) -> Result<(), StorageErro
         }
     }
     let mode = opts.dns_mode.trim().to_ascii_lowercase();
-    if !matches!(mode.as_str(), "" | "auto" | "doh" | "system" | "direct" | "useip" | "useipv4" | "useipv6") {
+    if !matches!(mode.as_str(), "" | "auto" | "doh" | "system" | "direct" | "ipv4" | "ipv6" | "both" | "useip" | "useipv4" | "useipv6") {
         return Err(StorageError::InvalidFormat("invalid dns_mode"));
     }
     if opts.mux_concurrency > MAX_MUX_CONCURRENCY {
@@ -96,9 +96,9 @@ fn apply_dns_options(obj: &mut Vec<(String, J)>, custom_dns: &[String], dns_mode
     }
     let mode = dns_mode.trim().to_ascii_lowercase();
     let qs = match mode.as_str() {
-        "useipv4" => Some("UseIPv4"),
-        "useipv6" => Some("UseIPv6"),
-        "useip" => Some("UseIP"),
+        "ipv4" | "useipv4" => Some("UseIPv4"),
+        "ipv6" | "useipv6" => Some("UseIPv6"),
+        "both" | "useip" => Some("UseIP"),
         "doh" | "auto" | "system" | "direct" => Some(if ipv6 { "UseIP" } else { "UseIPv4" }),
         _ => None,
     };

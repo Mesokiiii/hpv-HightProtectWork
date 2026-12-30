@@ -59,6 +59,7 @@
     'ks.lockdownShort': 'LOCKDOWN',
     'ks.armed': 'Active (WFP)',
     'ks.standby': 'Standby (needs TUN)',
+    'ks.standbyReady': 'Ready on connect',
     'ks.standbyShort': 'Standby TUN',
     'ks.off': 'Off',
     'ksBanner.title': 'Kill Switch triggered — internet blocked',

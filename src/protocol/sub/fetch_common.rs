@@ -43,11 +43,13 @@ pub(super) fn resolve_redirect_target(cur: &ParsedHttpUrl, raw_loc: &str) -> Res
         .map_err(|_| ProtocolError::InvalidHttp("redirect target blocked by SSRF policy"))
 }
 
+/// Strips session/auth headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-HPW-*`)
+/// across cross-origin redirects while preserving opt-in per-subscription `X-HWID`/`X-Device-*`
+/// required by redirector-backed VPN panels (e.g. `provider.pro/setup.php` -> `sub.panel.info`).
 pub(super) fn strip_sensitive_headers(headers: &mut Vec<(String, String)>) {
     headers.retain(|(k, _)| {
         let l = k.to_ascii_lowercase();
-        !(matches!(l.as_str(), "x-hwid" | "x-ver-os" | "authorization" | "proxy-authorization" | "cookie")
-            || l.starts_with("x-device-")
+        !(matches!(l.as_str(), "authorization" | "proxy-authorization" | "cookie")
             || l.starts_with("x-hpw-"))
     });
 }
@@ -59,7 +61,6 @@ pub(super) fn opts_for_redirect(
 ) -> SubscriptionRequestOptions {
     let mut out = opts.clone();
     if extract_url_origin(orig) != extract_url_origin(next) {
-        (out.hwid, out.device_os, out.ver_os, out.device_model) = (None, None, None, None);
         strip_sensitive_headers(&mut out.extra_headers);
     }
     out

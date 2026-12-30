@@ -16,8 +16,7 @@ pub const NATIVE_TUN_GW_V6: &str = "fd20::1/126";
 /// Never route these to `direct` (freedom) or they create infinite TUN feedback loops.
 const TUN_BLOCK_CIDRS: &str = concat!(
     "\"0.0.0.0/8\",\"127.0.0.0/8\",\"169.254.169.254/32\",\"224.0.0.0/4\",",
-    "\"255.255.255.255/32\",\"172.20.0.3/32\",\"::/128\",\"::1/128\",",
-    "\"::ffff:127.0.0.0/104\",\"::ffff:169.254.169.254/128\",\"ff00::/8\""
+    "\"255.255.255.255/32\",\"172.20.0.3/32\",\"::/128\",\"::1/128\",\"ff00::/8\""
 );
 
 /// Priority-1 private LAN / CGNAT unicast CIDRs -> `direct` (bound to physical NIC by Xray).
@@ -126,7 +125,7 @@ mod tests {
             "\"autoSystemWfpBlockLeak\":[\"dns\",\"misconfigtun\"]",
             "\"sniffing\":{\"enabled\":false}", "\"address\":\"127.0.0.1\",\"port\":10808",
             "\"172.20.0.3/32\"", "\"169.254.169.254/32\"", "\"0.0.0.0/8\"",
-            "\"::ffff:127.0.0.0/104\"", "\"::/128\"", "\"ff00::/8\"", "\"outboundTag\":\"block\"",
+            "\"::/128\"", "\"::1/128\"", "\"ff00::/8\"", "\"outboundTag\":\"block\"",
             "\"ip\":[\"::/0\"],\"outboundTag\":\"block\"", "\"100.64.0.0/10\"",
             "\"network\":\"tcp,udp\",\"outboundTag\":\"relay-socks\"",
         ] {

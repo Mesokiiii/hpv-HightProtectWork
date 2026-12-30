@@ -59,6 +59,7 @@
     'ks.lockdownShort': 'БЛОКИРОВКА',
     'ks.armed': 'Активен (WFP)',
     'ks.standby': 'Ожидание (нужен TUN)',
+    'ks.standbyReady': 'Ожидание подключения',
     'ks.standbyShort': 'Ожидание TUN',
     'ks.off': 'Выключен',
     'ksBanner.title': 'Kill Switch сработал — интернет заблокирован',
